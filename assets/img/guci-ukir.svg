@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f7ede2"/>
+  <ellipse cx="200" cy="252" rx="68" ry="12" fill="#d6bfa9"/>
+  <path d="M174 52 L226 52 L222 80 C268 102, 276 178, 240 238 L160 238 C124 178, 132 102, 178 80 Z" fill="#9a3412"/>
+  <ellipse cx="200" cy="52" rx="28" ry="7" fill="#7c2d12"/>
+  <path d="M148 138 Q174 118 200 138 T252 138" fill="none" stroke="#fed7aa" stroke-width="4"/>
+  <path d="M148 164 Q174 144 200 164 T252 164" fill="none" stroke="#fed7aa" stroke-width="4"/>
+  <text x="200" y="282" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#7c2d12" font-weight="600">Guci Hias Ukir Kasongan</text>
+</svg>

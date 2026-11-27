@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f7ede2"/>
+  <ellipse cx="200" cy="252" rx="74" ry="14" fill="#d6bfa9"/>
+  <path d="M168 62 C164 95, 130 120, 134 180 C138 225, 165 248, 200 248 C235 248, 262 225, 266 180 C270 120, 236 95, 232 62 Z" fill="#b4532a"/>
+  <ellipse cx="200" cy="62" rx="34" ry="9" fill="#7c2d12"/>
+  <path d="M142 155 Q200 172 258 155" fill="none" stroke="#f5d0b5" stroke-width="5" stroke-linecap="round"/>
+  <path d="M148 175 Q200 190 252 175" fill="none" stroke="#7c2d12" stroke-width="3" stroke-dasharray="6 6"/>
+  <text x="200" y="284" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#7c2d12" font-weight="600">Vas Bunga Tanah Liat</text>
+</svg>

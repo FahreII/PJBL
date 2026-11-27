@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f7ede2"/>
+  <ellipse cx="200" cy="246" rx="102" ry="15" fill="#d6bfa9"/>
+  <path d="M114 148 L286 148 L266 232 C262 242, 138 242, 134 232 Z" fill="#9a3412"/>
+  <ellipse cx="200" cy="148" rx="86" ry="18" fill="#431407"/>
+  <line x1="132" y1="148" x2="268" y2="148" stroke="#e5e7eb" stroke-width="4"/>
+  <line x1="148" y1="140" x2="252" y2="140" stroke="#d1d5db" stroke-width="3"/>
+  <line x1="148" y1="156" x2="252" y2="156" stroke="#d1d5db" stroke-width="3"/>
+  <rect x="176" y="192" width="48" height="24" rx="4" fill="#29150e"/>
+  <text x="200" y="280" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#7c2d12" font-weight="600">Custom Tungku BBQ</text>
+</svg>

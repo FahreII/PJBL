@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f5ebe0"/>
+  <ellipse cx="200" cy="242" rx="116" ry="18" fill="#d6bfa9"/>
+  <path d="M98 228 C98 118, 302 118, 302 228 Z" fill="#a84422"/>
+  <rect x="182" y="72" width="36" height="58" rx="6" fill="#7c2d12"/>
+  <path d="M162 228 C162 178, 238 178, 238 228 Z" fill="#29150e"/>
+  <path d="M180 225 C185 198, 200 192, 200 225 C206 202, 218 202, 220 225 Z" fill="#f97316"/>
+  <text x="200" y="280" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#7c2d12" font-weight="600">Custom Tungku Pizza</text>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f5ebe0"/>
+  <ellipse cx="200" cy="248" rx="82" ry="14" fill="#d6bfa9"/>
+  <path d="M126 112 L274 112 L252 240 C248 246, 152 246, 148 240 Z" fill="#c25934"/>
+  <rect x="116" y="96" width="168" height="22" rx="8" fill="#9a3412"/>
+  <path d="M200 96 C200 60, 174 44, 154 58 C172 64, 184 76, 194 96" fill="#4d7c0f"/>
+  <path d="M200 96 C205 56, 234 40, 252 58 C232 64, 218 76, 206 96" fill="#65a30d"/>
+  <text x="200" y="282" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#7c2d12" font-weight="600">Pot Kecil Minimalis</text>
+</svg>
