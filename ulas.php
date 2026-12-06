@@ -5,6 +5,7 @@ require_once __DIR__ . '/inc/db.php';
 require_once __DIR__ . '/inc/functions.php';
 
 mulai_sesi();
+kirim_header_keamanan(true);
 $pdo = db();
 pastikan_kolom_ulasan($pdo);
 
@@ -53,6 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
   <title>Ulasan Pesanan — <?= e(UMKM_NAMA) ?></title>
   <link rel="icon" type="image/jpeg" href="assets/img/logo-pak-darno.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -61,8 +63,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <link rel="stylesheet" href="assets/app.css">
 </head>
-<body class="admin-body min-h-screen flex items-center justify-center p-5">
-  <div class="w-full max-w-md ui-card p-6 sm:p-8 space-y-5">
+<body class="admin-body min-h-screen flex items-center justify-center p-3.5 sm:p-5">
+  <div class="w-full max-w-md ui-card p-5 sm:p-8 space-y-5">
     <div class="flex items-center gap-3">
       <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>" class="h-11 w-auto object-contain">
       <div>
@@ -118,7 +120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
         <div class="field-stack">
           <div class="field-group">
             <span class="field-label">Penilaian Anda</span>
-            <div class="flex items-center gap-1.5" role="radiogroup" aria-label="Pilih rating bintang">
+            <div class="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Pilih rating bintang">
               <?php for ($b = 1; $b <= 5; $b++): ?>
                 <button type="button" data-star="<?= $b ?>" onclick="pilihBintang(<?= $b ?>)" class="star-btn lit" aria-label="<?= $b ?> bintang">&#9733;</button>
               <?php endfor; ?>

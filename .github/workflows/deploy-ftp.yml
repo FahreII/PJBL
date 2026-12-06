@@ -1,0 +1,41 @@
+name: Deploy ke Hosting PHP (FTP)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-ftp-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Sinkronkan file ke /htdocs/
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil kode terbaru
+        uses: actions/checkout@v4
+
+      - name: Upload perubahan via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftp
+          port: 21
+          local-dir: ./
+          server-dir: /htdocs/
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .github/**
+            tests/**
+            database.sql
+            database_hosting.sql
+            config.php
+            README.md
+            uploads/**
+            assets/img/*.svg

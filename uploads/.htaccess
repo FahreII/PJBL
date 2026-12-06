@@ -1,4 +1,18 @@
-<FilesMatch "\.(php|phtml|php3|php4|php5|php8|phar)$">
+# Hanya izinkan file gambar sah di folder uploads (allowlist ketat)
+Options -Indexes
+
+<FilesMatch ".*">
   Require all denied
 </FilesMatch>
-Options -Indexes
+
+<FilesMatch "\.(jpe?g|png|webp)$">
+  Require all granted
+</FilesMatch>
+
+<IfModule mod_php.c>
+  php_flag engine off
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+</IfModule>

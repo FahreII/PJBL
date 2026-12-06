@@ -56,8 +56,32 @@ $halamanAktif = 'ulasan';
     <?php if (empty($ulasanList)): ?>
       <div class="ui-card p-12 text-center text-sm text-slate-500">Belum ada ulasan pembeli.</div>
     <?php else: ?>
-      <div class="ui-card overflow-x-auto">
-        <table class="w-full text-sm text-left">
+      <!-- Tampilan Kartu Rapi Khusus Mobile (< md) -->
+      <div class="md:hidden space-y-3">
+        <?php foreach ($ulasanList as $u): ?>
+          <article class="ui-card p-4 space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="font-bold text-slate-900 text-sm truncate"><?= e($u['nama_pelanggan']) ?></p>
+                <p class="text-[11px] text-slate-500 mt-0.5 truncate"><?= e($u['nama_produk'] ?? 'Umum') ?> &middot; <span class="tabular"><?= date('d M Y', strtotime($u['dibuat_pada'])) ?></span></p>
+              </div>
+              <span class="text-amber-500 text-xs shrink-0"><?= str_repeat('★', (int) $u['rating']) ?></span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-700 leading-relaxed">&ldquo;<?= e($u['komentar']) ?>&rdquo;</p>
+            <div class="pt-1 flex justify-end">
+              <form method="POST" action="ulasan.php" class="inline form-hapus-ulasan">
+                <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+                <input type="hidden" name="id" value="<?= (int) $u['id'] ?>">
+                <button type="submit" class="px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 cursor-pointer">Hapus</button>
+              </form>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
+
+      <!-- Tampilan Tabel Lengkap Desktop (md+) -->
+      <div class="hidden md:block ui-card overflow-x-auto">
+        <table class="w-full min-w-[600px] text-sm text-left">
           <thead class="bg-slate-50 text-slate-500 text-xs uppercase tracking-wider border-b border-slate-200">
             <tr>
               <th class="px-5 py-3.5 font-semibold">Tanggal</th>

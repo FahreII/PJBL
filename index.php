@@ -7,6 +7,7 @@ require_once __DIR__ . '/inc/functions.php';
 mulai_sesi();
 $pdo = db();
 pastikan_kolom_ulasan($pdo);
+$tarifOngkir = ambil_tarif_ongkir($pdo);
 
 $pesanSuksesOrder = null;
 $errorForm = [];
@@ -15,19 +16,34 @@ $bukaModalOtomatis = false;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     wajib_csrf();
     if (($_POST['aksi'] ?? '') === 'buat_pesanan') {
+        $rlOrder = cek_rate_limit('buat_pesanan', 5, 600);
+        if (trim((string) ($_POST['website_hp'] ?? '')) !== '') {
+            header('Location: index.php');
+            exit;
+        }
+        if (!$rlOrder['diizinkan']) {
+            $menitTunggu = (int) ceil($rlOrder['sisa_detik'] / 60);
+            $errorForm[] = "Terlalu banyak pengiriman pesanan dalam waktu singkat. Coba lagi dalam {$menitTunggu} menit atau hubungi via WhatsApp.";
+            $bukaModalOtomatis = true;
+            $langkahReload = 3;
+        } else {
         $produkId = (int) ($_POST['produk_id'] ?? 0);
         $tipe = ($_POST['tipe_pesanan'] ?? 'tersedia') === 'custom' ? 'custom' : 'tersedia';
         $namaCustom = trim((string) ($_POST['nama_produk_custom'] ?? ''));
         $namaProduk = $namaCustom;
         $hargaSatuan = 0;
 
+        $stokTersedia = null;
         if ($produkId > 0) {
-            $stmt = $pdo->prepare('SELECT id, nama, harga, kategori FROM produk WHERE id = ? AND aktif = 1');
+            $stmt = $pdo->prepare('SELECT id, nama, harga, kategori, stok FROM produk WHERE id = ? AND aktif = 1');
             $stmt->execute([$produkId]);
             $p = $stmt->fetch();
             if ($p) {
                 $namaProduk = ($tipe === 'custom' && $namaCustom !== '') ? $namaCustom : $p['nama'];
                 $hargaSatuan = ($tipe === 'custom' && $namaCustom !== '') ? 0 : (int) $p['harga'];
+                if ($p['kategori'] === 'tersedia') {
+                    $stokTersedia = (int) $p['stok'];
+                }
             } else {
                 $produkId = 0;
             }
@@ -41,47 +57,134 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'jumlah'         => $_POST['jumlah'] ?? 1,
             'wilayah'        => $_POST['wilayah'] ?? '',
             'alamat'         => $_POST['alamat'] ?? '',
+            'latitude'       => $_POST['latitude'] ?? '',
+            'longitude'      => $_POST['longitude'] ?? '',
             'catatan'        => $_POST['catatan'] ?? '',
         ]);
 
+        $metodeBayar = ($_POST['metode_bayar'] ?? 'konfirmasi_wa') === 'qris' ? 'qris' : 'konfirmasi_wa';
+        $fotoReferensi = null;
+        $buktiBayar = null;
+        $gagalUpload = false;
+        $langkahReload = 2;
+
+        if ($hasil['ok'] && $tipe === 'custom') {
+            $upload = simpan_foto_upload($_FILES['foto_referensi'] ?? [], 'custom');
+            if (!$upload['ok']) {
+                $errorForm[] = (string) $upload['error'];
+                $bukaModalOtomatis = true;
+                $gagalUpload = true;
+                $langkahReload = 1;
+            } else {
+                $fotoReferensi = $upload['path'];
+            }
+        }
+
+        if ($hasil['ok'] && !$gagalUpload && $metodeBayar === 'qris') {
+            $uploadBukti = simpan_foto_upload($_FILES['bukti_bayar'] ?? [], 'bukti');
+            if (!$uploadBukti['ok']) {
+                $errorForm[] = 'Bukti pembayaran: ' . (string) $uploadBukti['error'];
+                $bukaModalOtomatis = true;
+                $gagalUpload = true;
+                $langkahReload = 3;
+            } elseif ($uploadBukti['path'] === null) {
+                $errorForm[] = 'Bukti pembayaran QRIS wajib diunggah sebelum mengirim pesanan (atau pilih metode Konfirmasi WA Dulu).';
+                $bukaModalOtomatis = true;
+                $gagalUpload = true;
+                $langkahReload = 3;
+            } else {
+                $buktiBayar = $uploadBukti['path'];
+            }
+        }
+
         if (!$hasil['ok']) {
-            $errorForm = $hasil['errors'];
+            $errorForm = array_merge($hasil['errors'], $errorForm);
             $bukaModalOtomatis = true;
-        } else {
+        } elseif (!$gagalUpload) {
             $d = $hasil['data'];
             $kode = 'ORD-' . date('ymd') . '-' . strtoupper(bin2hex(random_bytes(2)));
+            $trackingToken = bin2hex(random_bytes(16));
             $reviewToken = bin2hex(random_bytes(16));
             $totalEstimasi = $hargaSatuan * $d['jumlah'];
+            $estOngkirInfo = hitung_estimasi_ongkir($d['jarak_km'], $d['tipe_pesanan'], $d['jumlah'], $tarifOngkir);
+            $ongkirEstimasi = $estOngkirInfo['ongkir'];
 
-            $pdo->prepare(
-                'INSERT INTO pesanan (kode_pesanan, produk_id, tipe_pesanan, nama_produk, harga_satuan, jumlah, total_estimasi, nama_pelanggan, no_hp, wilayah, alamat, catatan, review_token)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            )->execute([
-                $kode,
-                $produkId > 0 ? $produkId : null,
-                $d['tipe_pesanan'],
-                $d['nama_produk'],
-                $hargaSatuan,
-                $d['jumlah'],
-                $totalEstimasi,
-                $d['nama_pelanggan'],
-                $d['no_hp'],
-                $d['wilayah'],
-                $d['alamat'],
-                $d['catatan'] !== '' ? $d['catatan'] : null,
-                $reviewToken,
-            ]);
+            $pdo->beginTransaction();
+            try {
+                // Kurangi stok secara atomik khusus produk kategori tersedia
+                if ($produkId > 0 && $d['tipe_pesanan'] === 'tersedia') {
+                    $updStok = $pdo->prepare("UPDATE produk SET stok = stok - ? WHERE id = ? AND kategori = 'tersedia' AND stok >= ?");
+                    $updStok->execute([$d['jumlah'], $produkId, $d['jumlah']]);
+                    if ($updStok->rowCount() === 0) {
+                        $pdo->rollBack();
+                        $stmtSisa = $pdo->prepare('SELECT stok FROM produk WHERE id = ? LIMIT 1');
+                        $stmtSisa->execute([$produkId]);
+                        $sisaNow = (int) ($stmtSisa->fetchColumn() ?: 0);
+                        $errorForm[] = $sisaNow > 0
+                            ? "Stok produk tidak mencukupi (tersisa {$sisaNow} unit)."
+                            : 'Maaf, stok produk ini sedang habis.';
+                        $bukaModalOtomatis = true;
+                        $gagalUpload = true;
+                        $langkahReload = 1;
+                    }
+                }
 
-            $pesananTersimpan = $d + [
-                'kode_pesanan'   => $kode,
-                'total_estimasi' => $totalEstimasi,
-            ];
-            $_SESSION['order_terakhir'] = [
-                'kode'    => $kode,
-                'wa_link' => buat_link_wa_pesanan($pesananTersimpan),
-            ];
-            header('Location: index.php');
-            exit;
+                if (!$bukaModalOtomatis) {
+                    $pdo->prepare(
+                        'INSERT INTO pesanan (kode_pesanan, produk_id, tipe_pesanan, nama_produk, harga_satuan, jumlah, total_estimasi, nama_pelanggan, no_hp, wilayah, alamat, latitude, longitude, jarak_km, ongkir_estimasi, catatan, foto_referensi, metode_bayar, bukti_bayar, tracking_token, review_token)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                    )->execute([
+                        $kode,
+                        $produkId > 0 ? $produkId : null,
+                        $d['tipe_pesanan'],
+                        $d['nama_produk'],
+                        $hargaSatuan,
+                        $d['jumlah'],
+                        $totalEstimasi,
+                        $d['nama_pelanggan'],
+                        $d['no_hp'],
+                        $d['wilayah'],
+                        $d['alamat'],
+                        $d['latitude'],
+                        $d['longitude'],
+                        $d['jarak_km'],
+                        $ongkirEstimasi,
+                        $d['catatan'] !== '' ? $d['catatan'] : null,
+                        $fotoReferensi,
+                        $metodeBayar,
+                        $buktiBayar,
+                        $trackingToken,
+                        $reviewToken,
+                    ]);
+                    $pdo->commit();
+                    catat_rate_limit('buat_pesanan', 600);
+
+                    $pesananTersimpan = $d + [
+                        'kode_pesanan'    => $kode,
+                        'total_estimasi'  => $totalEstimasi,
+                        'ongkir_estimasi' => $ongkirEstimasi,
+                        'foto_referensi'  => $fotoReferensi,
+                        'metode_bayar'    => $metodeBayar,
+                        'bukti_bayar'     => $buktiBayar,
+                    ];
+                    $_SESSION['order_terakhir'] = [
+                        'kode'       => $kode,
+                        'tipe'       => $d['tipe_pesanan'],
+                        'total'      => $totalEstimasi,
+                        'wa_link'    => buat_link_wa_pesanan($pesananTersimpan),
+                        'pantau_url' => 'pantau.php?token=' . urlencode($trackingToken),
+                    ];
+                    header('Location: index.php');
+                    exit;
+                }
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                $errorForm[] = 'Gagal menyimpan pesanan. Silakan coba lagi.';
+                $bukaModalOtomatis = true;
+            }
+        }
         }
     }
 }
@@ -94,6 +197,19 @@ if (!empty($_SESSION['order_terakhir'])) {
 $flash = ambil_flash();
 
 $semuaProduk = $pdo->query('SELECT * FROM produk WHERE aktif = 1 ORDER BY kategori ASC, id ASC')->fetchAll();
+$ratingProdukRows = $pdo->query(
+    'SELECT produk_id, ROUND(AVG(rating), 1) AS rata, COUNT(*) AS jumlah
+     FROM ulasan
+     WHERE produk_id IS NOT NULL
+     GROUP BY produk_id'
+)->fetchAll();
+$ratingProdukMap = [];
+foreach ($ratingProdukRows as $rr) {
+    $ratingProdukMap[(int) $rr['produk_id']] = [
+        'rata'   => number_format((float) $rr['rata'], 1),
+        'jumlah' => (int) $rr['jumlah'],
+    ];
+}
 $ulasanList = $pdo->query(
     'SELECT u.*, p.nama AS nama_produk
      FROM ulasan u
@@ -108,7 +224,14 @@ $rataRating = $jumlahUlasan > 0
     : '5.0';
 
 $heroBgAda = is_file(__DIR__ . '/assets/img/hero-workshop.jpg');
-$waChatLangsung = 'https://wa.me/' . UMKM_WHATSAPP . '?text=' . rawurlencode('Halo Pak Darno, saya ingin bertanya tentang produk Rumah Gerabah Pak Darno.');
+$fotoPakDarnoAda = is_file(__DIR__ . '/assets/img/pak-darno.jpg');
+$fotoProfilSrc = $fotoPakDarnoAda ? 'assets/img/pak-darno.jpg' : 'assets/img/hero-workshop.jpg';
+$qrisAda = is_file(__DIR__ . '/assets/img/qris-pak-darno.png');
+$qrisDownloadSrc = is_file(__DIR__ . '/assets/img/qris-darno-download.jpg')
+    ? 'assets/img/qris-darno-download.jpg'
+    : 'assets/img/qris-pak-darno.png';
+$waChatLangsung = 'https://wa.me/' . UMKM_WHATSAPP . '?text=' . rawurlencode('Halo ' . UMKM_NAMA . ', saya ingin bertanya tentang produk dan pesanan gerabah.');
+$waLuarDiy = 'https://wa.me/' . UMKM_WHATSAPP . '?text=' . rawurlencode('Halo ' . UMKM_NAMA . ', saya ingin memesan gerabah untuk pengiriman ke luar D.I. Yogyakarta. Mohon info ongkir & pengemasannya.');
 $csrf = csrf_token();
 ?>
 <!DOCTYPE html>
@@ -120,174 +243,329 @@ $csrf = csrf_token();
   <link rel="icon" type="image/jpeg" href="assets/img/logo-pak-darno.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <link rel="stylesheet" href="assets/app.css">
 </head>
 <body>
 
-  <!-- Navbar Terang Bersih + Logo Transparan Gelap (#422007) -->
+  <!-- Navbar Terang Bersih + Logo Transparan Gelap (#422007) + Menu Mobile -->
   <header class="topbar-public">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-[72px] flex items-center justify-between gap-4">
-      <a href="#beranda" class="flex items-center gap-3">
-        <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>" class="h-10 sm:h-11 w-auto object-contain">
-        <div>
-          <p class="font-extrabold text-[#1F2327] text-base sm:text-[17px] tracking-tight leading-none">Rumah Gerabah</p>
-          <p class="brand-sub mt-1">Pak Darno</p>
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 sm:h-[72px] flex items-center justify-between gap-3">
+      <a href="#beranda" class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+        <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>" class="h-8 sm:h-11 w-auto object-contain shrink-0">
+        <div class="min-w-0">
+          <p class="font-extrabold text-[#1F2327] text-[15px] sm:text-[17px] tracking-tight leading-none truncate">Rumah Gerabah</p>
+          <p class="brand-sub mt-1">Darno Production</p>
         </div>
       </a>
 
       <nav class="hidden md:flex items-center gap-7" aria-label="Navigasi utama">
+        <a href="#profil" class="nav-link">Profil</a>
         <a href="#katalog" class="nav-link">Katalog</a>
         <a href="#ulasan" class="nav-link">Ulasan</a>
         <a href="#kontak" class="nav-link">Kontak</a>
       </nav>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 shrink-0">
         <a href="<?= e($waChatLangsung) ?>" target="_blank" rel="noopener" class="btn btn-outline btn-sm hidden sm:inline-flex">WhatsApp</a>
         <a href="<?= admin_sedang_login() ? 'admin/index.php' : 'login.php' ?>" class="btn btn-espresso btn-sm">
           <?= admin_sedang_login() ? 'Panel Owner' : 'Area Owner' ?>
         </a>
+        <button type="button" id="btnMenuMobile" onclick="toggleMenuMobile()"
+                aria-label="Buka menu navigasi" aria-expanded="false" aria-controls="menuMobile"
+                class="md:hidden w-9 h-9 rounded-lg border border-[#D8D0C3] bg-white/80 text-[#422007] inline-flex items-center justify-center cursor-pointer transition hover:bg-white">
+          <svg id="icoMenuOpen" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+          </svg>
+          <svg id="icoMenuClose" class="w-5 h-5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+          </svg>
+        </button>
       </div>
+    </div>
+
+    <!-- Drawer Menu Mobile (< md) -->
+    <div id="menuMobile" class="hidden md:hidden border-t border-[#E5E0D5] bg-[#F5F3EE]">
+      <nav class="max-w-6xl mx-auto px-4 py-3 space-y-1" aria-label="Navigasi mobile">
+        <a href="#profil" onclick="tutupMenuMobile()" class="mobile-nav-link">
+          <span>Profil &amp; Gerabah</span>
+          <span class="text-slate-400 text-xs">&rarr;</span>
+        </a>
+        <a href="#katalog" onclick="tutupMenuMobile()" class="mobile-nav-link">
+          <span>Katalog Produk</span>
+          <span class="text-slate-400 text-xs">&rarr;</span>
+        </a>
+        <a href="#ulasan" onclick="tutupMenuMobile()" class="mobile-nav-link">
+          <span>Ulasan Pembeli</span>
+          <span class="text-slate-400 text-xs">&rarr;</span>
+        </a>
+        <a href="#kontak" onclick="tutupMenuMobile()" class="mobile-nav-link">
+          <span>Kontak &amp; Lokasi</span>
+          <span class="text-slate-400 text-xs">&rarr;</span>
+        </a>
+        <div class="pt-2.5 mt-2 border-t border-[#E5E0D5] grid grid-cols-2 gap-2">
+          <button type="button" onclick="tutupMenuMobile(); bukaModalCustom()" class="btn btn-brand btn-sm w-full">
+            Pesan Custom
+          </button>
+          <a href="<?= e($waChatLangsung) ?>" target="_blank" rel="noopener" onclick="tutupMenuMobile()" class="btn btn-outline btn-sm w-full">
+            Chat WhatsApp
+          </a>
+        </div>
+      </nav>
     </div>
   </header>
 
   <!-- Hero Editorial -->
   <section id="beranda" class="hero-editorial">
     <?php if ($heroBgAda): ?>
-      <img src="assets/img/hero-workshop.jpg" alt="Rumah Gerabah Pak Darno" class="hero-bg-img">
+      <img src="assets/img/hero-workshop.jpg" alt="<?= e(UMKM_NAMA) ?>" class="hero-bg-img">
     <?php endif; ?>
     <div class="hero-scrim"></div>
 
-    <div class="relative max-w-6xl mx-auto px-4 sm:px-6 py-20 sm:py-28">
+    <div class="relative max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-28">
       <div class="max-w-xl space-y-5">
         <span class="glass-pill">
           <span class="pulse-dot"></span>
-          <span>Kasongan, Bantul &middot; Pengiriman Khusus D.I. Yogyakarta</span>
+          <span><?= e(UMKM_LOKASI) ?> &middot; Bantul, Yogyakarta</span>
         </span>
 
-        <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-white">
-          Gerabah Buatan Tangan <span class="text-amber-300">Asli Kasongan</span>
+        <h1 class="font-display text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.12] text-white">
+          Kerajinan Gerabah <span class="text-amber-300 italic">Asli Kasongan</span>
         </h1>
 
-        <p class="text-stone-200 text-base max-w-md leading-relaxed">
-          Vas bunga, pot minimalis, hingga pesanan custom tungku pizza &amp; BBQ langsung dari rumah produksi Pak Darno.
+        <p class="text-stone-200/95 text-sm sm:text-base max-w-lg leading-relaxed">
+          Memproduksi segala bentuk &amp; desain gerabah tanah liat &mdash; siap pakai maupun custom untuk hunian, kafe, hingga proyek seluruh Indonesia.
         </p>
 
-        <div class="flex flex-wrap gap-3 pt-2">
-          <a href="#katalog" class="btn btn-brand">Lihat Katalog</a>
-          <button type="button" onclick="bukaModalCustom()" class="btn btn-glass">Pesan Custom</button>
+        <div class="flex flex-wrap gap-2.5 sm:gap-3 pt-2">
+          <a href="#katalog" class="btn btn-brand flex-1 sm:flex-none">Lihat Katalog</a>
+          <button type="button" onclick="bukaModalCustom()" class="btn btn-glass flex-1 sm:flex-none">Pesan Custom</button>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Katalog Produk -->
-  <section id="katalog" class="py-16 sm:py-20 bg-white border-b border-stone-200">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
-      <div class="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p class="text-xs font-bold uppercase tracking-widest text-[#C2410C]">Katalog</p>
-          <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 mt-1">Produk &amp; Custom</h2>
+  <!-- Section 2: Profil Rumah Gerabah Darno Production & Penjelasan Gerabah -->
+  <section id="profil" class="scroll-mt-20 py-12 sm:py-20 bg-[#F7F5F0] border-b border-[#E7E2D8]">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6">
+      <div class="grid lg:grid-cols-12 gap-7 lg:gap-12 items-center">
+
+        <!-- Foto Profil / Workshop -->
+        <div class="lg:col-span-5">
+          <div class="relative rounded-2xl overflow-hidden border border-[#E7E2D8] bg-[#EFECE6] shadow-xs aspect-[16/10] sm:aspect-[5/4]">
+            <img src="<?= e($fotoProfilSrc) ?>"
+                 alt="<?= $fotoPakDarnoAda ? 'Pemilik ' . e(UMKM_NAMA) : 'Rumah Produksi ' . e(UMKM_NAMA) ?>"
+                 loading="lazy" class="w-full h-full object-cover">
+            <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent p-4">
+              <p class="text-white font-bold text-sm leading-tight"><?= e(UMKM_NAMA) ?></p>
+              <p class="text-amber-200/90 text-xs mt-0.5"><?= e(UMKM_LOKASI) ?>, Bantul</p>
+            </div>
+          </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2.5">
+        <!-- Penjelasan Ringkas Gerabah & Profil Bengkel -->
+        <div class="lg:col-span-7 space-y-5">
+          <div class="space-y-1.5">
+            <p class="eyebrow">Tentang Kami</p>
+            <h2 class="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#1C1917] leading-snug">
+              Langsung dari Tangan Pengrajin Kasongan
+            </h2>
+          </div>
+
+          <p class="text-sm sm:text-[15px] text-[#44403C] leading-relaxed">
+            <strong>Gerabah</strong> adalah kerajinan tanah liat alami yang dibentuk manual lalu dibakar hingga kokoh. <strong><?= e(UMKM_NAMA) ?></strong> mengerjakan semua bentuk desain &mdash; mulai dari vas, pot, guci, tungku, hingga pesanan custom satuan maupun proyek, dengan pengiriman DIY via web dan seluruh Indonesia via WhatsApp.
+          </p>
+
+          <div class="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
+              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">Asli Pengrajin</p>
+              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Produksi langsung di Kasongan</p>
+            </div>
+            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
+              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">Semua Desain</p>
+              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Siap pakai &amp; custom bebas</p>
+            </div>
+            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
+              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">DIY &amp; Nasional</p>
+              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Luar DIY lewat WhatsApp</p>
+            </div>
+          </div>
+
+          <div class="pt-1">
+            <a href="#katalog" class="btn btn-brand btn-sm">Jelajahi Koleksi &rarr;</a>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- Katalog Produk -->
+  <section id="katalog" class="scroll-mt-20 py-14 sm:py-20 bg-white border-b border-[#E7E2D8]">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 space-y-7 sm:space-y-9">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div class="space-y-1">
+          <p class="eyebrow">Katalog</p>
+          <h2 class="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#1C1917]">Koleksi &amp; Pesanan Custom</h2>
+        </div>
+
+        <div class="w-full lg:w-auto flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
+          <div class="relative w-full sm:w-52">
+            <input type="search" id="cariKatalog" oninput="terapkanFilterKatalog()"
+                   placeholder="Cari produk..." class="ui-input-sm ui-input-search w-full">
+            <svg class="w-4 h-4 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </div>
           <div class="seg-control">
             <button type="button" onclick="filterKatalog('semua', this)" class="tab-kat seg-btn active">Semua</button>
             <button type="button" onclick="filterKatalog('tersedia', this)" class="tab-kat seg-btn">Tersedia</button>
             <button type="button" onclick="filterKatalog('custom', this)" class="tab-kat seg-btn">Custom</button>
           </div>
           <button type="button" onclick="bukaModalCustom()" class="btn btn-outline btn-sm">
-            + Custom Lainnya
+            + Custom Bebas
           </button>
         </div>
       </div>
 
-      <div id="gridKatalog" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div id="gridKatalog" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-6">
         <?php foreach ($semuaProduk as $p): ?>
-          <?php $fotoSrc = path_foto_aman($p['foto']); ?>
-          <article data-kat="<?= e($p['kategori']) ?>" class="kartu-produk ui-card ui-card-hover overflow-hidden flex flex-col">
-            <div class="photo-frame aspect-[4/3] relative">
-              <img src="<?= e($fotoSrc) ?>" alt="<?= e($p['nama']) ?>" loading="lazy" class="w-full h-full object-cover">
-              <span class="badge absolute top-3 left-3 shadow-xs <?= $p['kategori'] === 'custom' ? 'bg-slate-900/90 text-white' : 'bg-white/95 text-slate-800' ?>">
-                <?= $p['kategori'] === 'custom' ? 'Custom' : 'Tersedia' ?>
-              </span>
+          <?php
+            $fotoSrc = path_foto_aman($p['foto']);
+            $isCustomKat = $p['kategori'] === 'custom';
+            $stokVal = (int) ($p['stok'] ?? 0);
+            $habis = !$isCustomKat && $stokVal <= 0;
+            $dimensiProduk = format_dimensi_produk($p);
+            $ratInfo = $ratingProdukMap[(int) $p['id']] ?? null;
+            $produkPayload = json_encode([
+                'id'          => (int) $p['id'],
+                'nama'        => $p['nama'],
+                'kategori'    => $p['kategori'],
+                'harga'       => (int) $p['harga'],
+                'satuan'      => $p['satuan'],
+                'stok'        => $stokVal,
+                'tinggi_cm'   => (string) ($p['tinggi_cm'] ?? ''),
+                'lebar_cm'    => (string) ($p['lebar_cm'] ?? ''),
+                'diameter_cm' => (string) ($p['diameter_cm'] ?? ''),
+                'dimensi'     => $dimensiProduk,
+                'deskripsi'   => $p['deskripsi'],
+                'rating'      => $ratInfo ? $ratInfo['rata'] : '',
+                'ulasan'      => $ratInfo ? $ratInfo['jumlah'] : 0,
+                'foto'        => $fotoSrc,
+            ], JSON_HEX_APOS | JSON_HEX_QUOT);
+          ?>
+          <article data-kat="<?= e($p['kategori']) ?>"
+                   data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['deskripsi'] . ' ' . $dimensiProduk . ' ' . $p['kategori'])) ?>"
+                   onclick='bukaDetailProduk(<?= $produkPayload ?>)'
+                   class="kartu-produk craft-card overflow-hidden flex flex-col cursor-pointer <?= $habis ? 'opacity-75' : '' ?>">
+            <div class="photo-frame aspect-square relative">
+              <img src="<?= e($fotoSrc) ?>" alt="<?= e($p['nama']) ?>" loading="lazy" class="w-full h-full object-cover <?= $habis ? 'grayscale-[45%]' : '' ?>">
+              <?php if ($isCustomKat): ?>
+                <span class="badge absolute top-2.5 left-2.5 bg-[#1C1917]/85 text-white backdrop-blur-xs">Custom</span>
+              <?php elseif ($habis): ?>
+                <span class="badge absolute top-2.5 left-2.5 bg-rose-600 text-white">Stok Habis</span>
+              <?php elseif ($stokVal <= 5): ?>
+                <span class="badge absolute top-2.5 left-2.5 bg-amber-500 text-white tabular">Sisa <?= $stokVal ?></span>
+              <?php endif; ?>
             </div>
-            <div class="p-5 flex flex-col flex-1 gap-2">
-              <h3 class="font-bold text-slate-900 text-base leading-snug"><?= e($p['nama']) ?></h3>
-              <p class="text-xs text-slate-500 line-clamp-2 flex-1"><?= e($p['deskripsi']) ?></p>
-              <div class="pt-3.5 mt-1 border-t border-slate-100 flex items-center justify-between gap-2">
-                <p class="tabular font-extrabold text-[#C2410C] text-base">
+
+            <div class="p-3 sm:p-4 flex flex-col flex-1 gap-1.5">
+              <div class="flex items-center justify-between gap-2 text-[11px] text-[#78716C]">
+                <span class="truncate tabular">
+                  <?= $isCustomKat ? 'Made to order' : ($habis ? 'Sementara habis' : 'Stok ' . $stokVal . ' ' . e($p['satuan'])) ?>
+                </span>
+                <?php if ($ratInfo): ?>
+                  <span class="inline-flex items-center gap-0.5 font-semibold text-[#1C1917] shrink-0 tabular">
+                    <span class="text-amber-500">&#9733;</span><?= e($ratInfo['rata']) ?>
+                  </span>
+                <?php endif; ?>
+              </div>
+
+              <h3 class="font-bold text-[#1C1917] text-[13px] sm:text-[15px] leading-snug line-clamp-2"><?= e($p['nama']) ?></h3>
+
+              <?php if ($dimensiProduk !== ''): ?>
+                <p class="text-[11px] text-[#78716C] truncate tabular"><?= e($dimensiProduk) ?></p>
+              <?php endif; ?>
+
+              <div class="pt-2.5 mt-auto border-t border-stone-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p class="tabular font-extrabold text-[#B83D12] text-sm sm:text-[15px] truncate">
                   <?php if ((int) $p['harga'] > 0): ?>
-                    <?= ($p['kategori'] === 'custom' ? 'Mulai ' : '') . rupiah($p['harga']) ?>
+                    <?= ($isCustomKat ? 'Mulai ' : '') . rupiah($p['harga']) ?>
                   <?php else: ?>
                     Sesuai desain
                   <?php endif; ?>
                 </p>
-                <button type="button"
-                        onclick='bukaModalProduk(<?= json_encode([
-                            "id"       => (int) $p["id"],
-                            "nama"     => $p["nama"],
-                            "kategori" => $p["kategori"],
-                            "harga"    => (int) $p["harga"],
-                            "satuan"   => $p["satuan"],
-                            "foto"     => $fotoSrc,
-                        ], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
-                        class="btn btn-brand btn-sm">
-                  Pesan
-                </button>
+
+                <?php if ($habis): ?>
+                  <button type="button" disabled onclick="event.stopPropagation()" class="btn btn-neutral btn-sm w-full sm:w-auto py-1.5 text-xs">Habis</button>
+                <?php else: ?>
+                  <button type="button"
+                          onclick='event.stopPropagation(); bukaModalProduk(<?= $produkPayload ?>)'
+                          class="btn btn-espresso btn-sm w-full sm:w-auto py-1.5 text-xs">
+                    Pesan
+                  </button>
+                <?php endif; ?>
               </div>
             </div>
           </article>
         <?php endforeach; ?>
       </div>
+
+      <div id="kosongKatalog" class="hidden craft-card p-8 text-center text-sm text-[#78716C] space-y-3">
+        <p>Produk yang Anda cari belum ada di katalog siap pakai.</p>
+        <button type="button" onclick="bukaModalCustom()" class="btn btn-brand btn-sm">Request Desain Custom &rarr;</button>
+      </div>
     </div>
   </section>
 
   <!-- Ulasan Pembeli Terverifikasi -->
-  <section id="ulasan" class="py-16 sm:py-20">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
-      <div class="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p class="text-xs font-bold uppercase tracking-widest text-[#C2410C]">Ulasan</p>
-          <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 mt-1">Cerita Pembeli</h2>
+  <section id="ulasan" class="scroll-mt-20 py-10 sm:py-20 bg-[#F7F5F0]">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 space-y-5 sm:space-y-8">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div class="space-y-1">
+          <p class="eyebrow">Ulasan</p>
+          <h2 class="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#1C1917]">Cerita Pembeli</h2>
         </div>
 
-        <div class="ui-card px-4 py-2 flex items-center gap-2 text-xs rounded-full">
-          <span class="text-amber-500 text-sm">&#9733;</span>
-          <strong class="text-slate-900 tabular"><?= e($rataRating) ?> / 5.0</strong>
-          <span class="text-slate-500">&middot; <?= $jumlahUlasan ?> ulasan terverifikasi</span>
+        <div class="flex items-center gap-2">
+          <div class="bg-white border border-[#E7E2D8] px-3 sm:px-4 py-1.5 sm:py-2 flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs rounded-full shadow-2xs">
+            <span class="text-amber-500 text-xs sm:text-sm">&#9733;</span>
+            <strong class="text-[#1C1917] tabular"><?= e($rataRating) ?> / 5.0</strong>
+            <span class="text-[#78716C]">&middot; <?= $jumlahUlasan ?> ulasan</span>
+          </div>
+          <?php if ($jumlahUlasan > 1): ?>
+            <span class="sm:hidden text-[11px] font-semibold text-[#78716C]">Geser &rarr;</span>
+          <?php endif; ?>
         </div>
       </div>
 
       <?php if (empty($ulasanList)): ?>
-        <div class="ui-card p-10 text-center text-sm text-slate-500">Belum ada ulasan pembeli.</div>
+        <div class="craft-card p-8 text-center text-sm text-[#78716C]">Belum ada ulasan pembeli.</div>
       <?php else: ?>
-        <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div class="flex overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-5">
           <?php foreach ($ulasanList as $u): ?>
-            <article class="ui-card p-5 flex flex-col gap-3">
+            <article class="craft-card w-[78vw] max-w-[290px] shrink-0 snap-start sm:w-auto sm:max-w-none p-4 sm:p-5 flex flex-col gap-2.5 sm:gap-3">
               <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-9 h-9 rounded-full bg-orange-50 text-[#C2410C] font-bold text-xs flex items-center justify-center shrink-0">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-orange-50 text-[#B83D12] font-bold text-xs flex items-center justify-center shrink-0">
                     <?= e(inisial_nama($u['nama_pelanggan'])) ?>
                   </span>
                   <div class="min-w-0">
-                    <p class="font-bold text-sm text-slate-900 truncate"><?= e($u['nama_pelanggan']) ?></p>
-                    <p class="text-[11px] text-slate-400 tabular"><?= date('d M Y', strtotime($u['dibuat_pada'])) ?></p>
+                    <p class="font-bold text-xs sm:text-sm text-[#1C1917] truncate"><?= e($u['nama_pelanggan']) ?></p>
+                    <p class="text-[10px] sm:text-[11px] text-[#78716C] tabular"><?= date('d M Y', strtotime($u['dibuat_pada'])) ?></p>
                   </div>
                 </div>
-                <span class="text-amber-500 text-xs shrink-0"><?= str_repeat('★', (int) $u['rating']) ?></span>
+                <span class="text-amber-500 text-[11px] sm:text-xs shrink-0"><?= str_repeat('★', (int) $u['rating']) ?></span>
               </div>
 
-              <div>
-                <span class="badge bg-emerald-50 text-emerald-700">&#10003; Pembeli Terverifikasi</span>
-              </div>
+              <p class="text-xs sm:text-sm text-[#44403C] flex-1 leading-relaxed line-clamp-3 sm:line-clamp-none">&ldquo;<?= e($u['komentar']) ?>&rdquo;</p>
 
-              <p class="text-sm text-slate-700 flex-1 leading-relaxed">&ldquo;<?= e($u['komentar']) ?>&rdquo;</p>
-              <?php if (!empty($u['nama_produk'])): ?>
-                <span class="text-xs font-medium text-slate-400"><?= e($u['nama_produk']) ?></span>
-              <?php endif; ?>
+              <div class="pt-2 border-t border-stone-100 flex items-center justify-between gap-2 text-[10px] sm:text-[11px]">
+                <span class="text-[#78716C] truncate"><?= e($u['nama_produk'] ?? 'Produk Gerabah') ?></span>
+                <span class="text-emerald-700 font-semibold shrink-0">&#10003; Terverifikasi</span>
+              </div>
             </article>
           <?php endforeach; ?>
         </div>
@@ -295,181 +573,707 @@ $csrf = csrf_token();
     </div>
   </section>
 
-  <!-- Footer -->
-  <footer id="kontak" class="bg-white border-t border-slate-200">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-slate-500">
-      <div>
-        <p class="font-bold text-slate-900 text-sm"><?= e(UMKM_NAMA) ?></p>
-        <p class="mt-1"><?= e(UMKM_ALAMAT) ?> &middot; <?= e(UMKM_JAM_KERJA) ?></p>
+  <!-- Footer 3 Kolom Gelap Hangat (Ringkas di Mobile, 3 Kolom di Desktop) -->
+  <?php
+    $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATSAPP) ?: ('+' . UMKM_WHATSAPP);
+  ?>
+  <footer id="kontak" class="scroll-mt-20 bg-gradient-to-b from-[#261209] to-[#160A04] text-stone-300 border-t border-amber-900/30">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 pt-8 pb-6 sm:pt-12 sm:pb-8">
+      <div class="grid md:grid-cols-12 gap-5 md:gap-9 pb-6 sm:pb-10">
+
+        <!-- Kolom 1: Brand & Deskripsi -->
+        <div class="md:col-span-4 space-y-2.5">
+          <div class="flex items-center gap-2.5">
+            <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>"
+                 style="filter: brightness(0) invert(1);" class="h-8 sm:h-9 w-auto object-contain shrink-0">
+            <p class="font-display font-semibold text-base sm:text-lg tracking-tight text-white leading-tight">
+              Rumah Gerabah <span class="text-amber-300">Darno Production</span>
+            </p>
+          </div>
+          <p class="text-xs text-stone-400 leading-relaxed">
+            Pengrajin gerabah tanah liat asli <?= e(UMKM_LOKASI) ?> &mdash; melayani semua bentuk &amp; desain gerabah.
+          </p>
+        </div>
+
+        <!-- Kolom 2: Hubungi Kami -->
+        <div class="md:col-span-4 pt-4 border-t border-white/10 md:pt-0 md:border-0 space-y-2.5">
+          <h3 class="font-bold text-[11px] sm:text-xs uppercase tracking-widest text-amber-200/80">Kontak &amp; Lokasi</h3>
+          <ul class="space-y-2 text-xs text-stone-300">
+            <li class="flex items-start gap-2">
+              <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>
+              </svg>
+              <span class="leading-snug"><?= e(UMKM_ALAMAT) ?></span>
+            </li>
+            <li class="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <a href="<?= e($waChatLangsung) ?>" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 hover:text-white transition">
+                <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 3.1 5.2 2 2 0 0 1 5.1 3h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.8a2 2 0 0 1-.5 2.1L9 10.9a16 16 0 0 0 4.1 4.1l1.3-1.3a2 2 0 0 1 2.1-.5c.8.3 1.8.6 2.8.7A2 2 0 0 1 22 16.9z"/>
+                </svg>
+                <span class="tabular"><?= e($waTampil) ?></span>
+              </a>
+              <a href="<?= e(UMKM_INSTAGRAM) ?>" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 hover:text-white transition">
+                <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="0.8" fill="currentColor"/>
+                </svg>
+                <span><?= e(UMKM_INSTAGRAM_HANDLE) ?></span>
+              </a>
+            </li>
+            <li class="flex items-center gap-2 text-stone-400">
+              <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>
+              </svg>
+              <span><?= e(UMKM_JAM_KERJA) ?></span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Kolom 3: Layanan Pesanan -->
+        <div class="md:col-span-4 pt-4 border-t border-white/10 md:pt-0 md:border-0 space-y-2.5">
+          <h3 class="font-bold text-[11px] sm:text-xs uppercase tracking-widest text-amber-200/80">Layanan Pesanan</h3>
+          <p class="text-xs text-stone-400 leading-relaxed">
+            Area DIY langsung via web &middot; seluruh Indonesia melalui pesanan khusus WhatsApp.
+          </p>
+          <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 pt-0.5">
+            <button type="button" onclick="bukaModalCustom()"
+                    class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-[#B83D12] text-white hover:bg-[#962F0B] transition cursor-pointer">
+              <span>Pesan Custom</span>
+              <span>&rarr;</span>
+            </button>
+            <a href="<?= e($waLuarDiy) ?>" target="_blank" rel="noopener"
+               class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold bg-white/10 text-stone-200 border border-white/15 hover:bg-white/20 hover:text-white transition">
+              <span>Luar DIY via WA</span>
+            </a>
+          </div>
+        </div>
+
       </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <a href="<?= e(UMKM_INSTAGRAM) ?>" target="_blank" rel="noopener" class="btn btn-outline btn-sm btn-pill">
-          <?= e(UMKM_INSTAGRAM_HANDLE) ?>
-        </a>
-        <a href="<?= e($waChatLangsung) ?>" target="_blank" rel="noopener" class="btn btn-emerald btn-sm btn-pill">
-          WhatsApp
-        </a>
+
+      <div class="border-t border-white/10 pt-4 sm:pt-6 text-center text-[11px] sm:text-xs text-stone-500">
+        &copy; <?= date('Y') ?> <?= e(UMKM_NAMA) ?> &middot; <?= e(UMKM_LOKASI) ?>, Bantul.
       </div>
     </div>
   </footer>
 
-  <!-- Modal Pemesanan 2 Langkah -->
-  <div id="modalPesan" class="modal-backdrop <?= $bukaModalOtomatis ? '' : 'hidden' ?>" role="dialog" aria-modal="true" aria-labelledby="judulModal">
-    <div class="modal-panel p-6 sm:p-7">
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <h2 id="judulModal" class="text-lg font-extrabold text-slate-900">Pesan Gerabah</h2>
-          <p id="subModal" class="text-xs text-slate-500 mt-0.5">Langkah 1 dari 2 &middot; Detail Produk</p>
+  <!-- Modal Detail Produk (Foto Besar + Dimensi + Deskripsi Lengkap + Bar Pesan Tetap) -->
+  <div id="modalDetailProduk" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="d_nama">
+    <div class="modal-panel flex flex-col overflow-hidden">
+      <div class="relative aspect-[4/3] sm:aspect-[16/10] bg-stone-100 shrink-0 overflow-hidden">
+        <img id="d_foto" src="assets/img/vas-klasik.jpg" alt="" class="w-full h-full object-cover">
+        <div class="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <span id="d_kat_badge" class="badge bg-white/95 text-slate-800 shadow-xs">Tersedia</span>
+            <span id="d_stok_badge" class="badge bg-emerald-600 text-white shadow-xs tabular"></span>
+          </div>
+          <button type="button" onclick="tutupDetailProduk()" aria-label="Tutup detail produk"
+                  class="w-9 h-9 rounded-full bg-black/50 text-white hover:bg-black/70 flex items-center justify-center text-lg cursor-pointer transition backdrop-blur-xs">
+            &times;
+          </button>
         </div>
-        <button type="button" onclick="tutupModal()" aria-label="Tutup modal"
-                class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center cursor-pointer">
-          &times;
+      </div>
+
+      <div id="detailProdukBody" class="p-4 sm:p-6 overflow-y-auto overscroll-contain flex-1 min-h-0 space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <h2 id="d_nama" class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 leading-snug"></h2>
+          <span id="d_rating_wrap" class="hidden items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200/80 text-xs font-bold text-slate-800 shrink-0 tabular">
+            <span class="text-amber-500">&#9733;</span>
+            <span id="d_rating_val"></span>
+          </span>
+        </div>
+
+        <div id="d_dimensi_wrap" class="hidden space-y-1.5">
+          <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Detail Ukuran</p>
+          <div id="d_dimensi_grid" class="grid grid-cols-3 gap-2"></div>
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Deskripsi Produk</p>
+          <p id="d_deskripsi" class="text-sm text-slate-600 leading-relaxed"></p>
+        </div>
+
+        <p class="text-xs text-slate-500 bg-stone-50 border border-stone-200/80 rounded-xl px-3.5 py-2.5">
+          Produksi langsung dari <strong><?= e(UMKM_LOKASI) ?></strong>. Pengiriman area D.I. Yogyakarta via web &amp; seluruh Indonesia via WhatsApp.
+        </p>
+      </div>
+
+      <div class="px-4 py-3.5 sm:px-6 sm:py-4 border-t border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0">
+        <div class="min-w-0">
+          <p class="text-[11px] text-slate-400 leading-none">Harga</p>
+          <p id="d_harga" class="text-base sm:text-lg font-extrabold text-[#C2410C] tabular mt-1 truncate"></p>
+        </div>
+        <button type="button" id="d_btn_pesan" onclick="pesanDariDetail()" class="btn btn-brand shrink-0">
+          Pesan Sekarang &rarr;
         </button>
       </div>
+    </div>
+  </div>
 
-      <!-- Progress Stepper -->
-      <div class="flex items-center gap-3 mt-5 mb-6">
-        <div class="flex items-center gap-2">
-          <span id="dotStep1" class="step-dot active">1</span>
-          <span class="text-xs font-semibold text-slate-900">Produk</span>
+  <!-- Modal Pemesanan 3 Langkah + Peta Radius DIY + Pembayaran QRIS -->
+  <div id="modalPesan" class="modal-backdrop <?= $bukaModalOtomatis ? '' : 'hidden' ?>" role="dialog" aria-modal="true" aria-labelledby="judulModal">
+    <div class="modal-panel modal-panel-order flex flex-col overflow-hidden">
+      <!-- Header Modal Elegan (Tetap di atas saat isi modal di-scroll) -->
+      <div class="order-modal-head px-4 py-3.5 sm:px-6 sm:py-5 shrink-0">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <span id="badgeTipeModal" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-amber-200 mb-1.5">
+              Produk Tersedia
+            </span>
+            <h2 id="judulModal" class="text-base sm:text-lg font-extrabold tracking-tight text-white">Pesan Gerabah</h2>
+            <p id="subModal" class="text-xs text-amber-100/80 mt-0.5">Langkah 1 dari 3 &middot; Detail Pesanan</p>
+          </div>
+          <button type="button" onclick="tutupModal()" aria-label="Tutup modal"
+                  class="w-8 h-8 rounded-full bg-white/15 text-white/85 hover:bg-white/25 hover:text-white flex items-center justify-center cursor-pointer transition shrink-0">
+            &times;
+          </button>
         </div>
-        <div id="lineStep" class="step-line"></div>
-        <div class="flex items-center gap-2">
-          <span id="dotStep2" class="step-dot">2</span>
-          <span class="text-xs font-medium text-slate-500">Kirim DIY</span>
+
+        <!-- Progress Bar 3 Langkah -->
+        <div class="flex items-center gap-1.5 sm:gap-2.5 mt-3.5 sm:mt-4">
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span id="dotStep1" class="step-dot active">1</span>
+            <span id="lblStep1" class="text-[11px] sm:text-xs font-semibold text-white">Pesanan</span>
+          </div>
+          <div id="lineStep12" class="step-line"></div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span id="dotStep2" class="step-dot">2</span>
+            <span id="lblStep2" class="text-[11px] sm:text-xs font-medium text-amber-100/80">Lokasi</span>
+          </div>
+          <div id="lineStep23" class="step-line"></div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span id="dotStep3" class="step-dot">3</span>
+            <span id="lblStep3" class="text-[11px] sm:text-xs font-medium text-amber-100/80">Pembayaran</span>
+          </div>
         </div>
       </div>
 
-      <?php if (!empty($errorForm)): ?>
-        <div class="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs space-y-1">
-          <?php foreach ($errorForm as $err): ?>
-            <p>&bull; <?= e($err) ?></p>
-          <?php endforeach; ?>
-        </div>
-      <?php endif; ?>
+      <div id="modalOrderBody" class="p-4 sm:p-6 overflow-y-auto overscroll-contain flex-1 min-h-0">
+        <?php if (!empty($errorForm)): ?>
+          <div class="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs space-y-1">
+            <?php foreach ($errorForm as $err): ?>
+              <p>&bull; <?= e($err) ?></p>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
 
-      <form id="formPesanan" method="POST" action="index.php">
-        <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
-        <input type="hidden" name="aksi" value="buat_pesanan">
-        <input type="hidden" name="produk_id" id="m_produk_id" value="<?= (int) ($_POST['produk_id'] ?? 0) ?>">
-        <input type="hidden" name="tipe_pesanan" id="m_tipe_pesanan" value="<?= e($_POST['tipe_pesanan'] ?? 'tersedia') ?>">
+        <form id="formPesanan" method="POST" action="index.php" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+          <input type="hidden" name="aksi" value="buat_pesanan">
+          <input type="text" name="website_hp" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
+          <input type="hidden" name="produk_id" id="m_produk_id" value="<?= (int) ($_POST['produk_id'] ?? 0) ?>">
+          <input type="hidden" name="tipe_pesanan" id="m_tipe_pesanan" value="<?= e($_POST['tipe_pesanan'] ?? 'tersedia') ?>">
+          <input type="hidden" name="latitude" id="m_lat" value="<?= e((string) ($_POST['latitude'] ?? '')) ?>">
+          <input type="hidden" name="longitude" id="m_lng" value="<?= e((string) ($_POST['longitude'] ?? '')) ?>">
 
-        <!-- LANGKAH 1 -->
-        <div id="langkah1">
-          <div class="field-stack">
-            <div id="previewProduk" class="flex items-center gap-3.5 p-3 rounded-2xl bg-slate-50 border border-slate-200">
-              <img id="m_foto" src="assets/img/vas-klasik.jpg" alt="" class="w-16 h-16 rounded-xl object-cover bg-slate-200 shrink-0">
-              <div class="min-w-0">
-                <p id="m_nama_label" class="font-bold text-slate-900 text-sm truncate">Produk Gerabah</p>
-                <p id="m_harga_label" class="text-xs font-semibold text-[#C2410C] mt-0.5 tabular"></p>
+          <!-- LANGKAH 1: Produk / Custom -->
+          <div id="langkah1">
+            <div class="field-stack">
+              <!-- Ringkasan Produk Terpilih -->
+              <div id="previewProduk" class="flex items-center gap-3.5 p-3.5 rounded-2xl bg-[#FAF9F6] border border-[#E7E2D8]">
+                <img id="m_foto" src="assets/img/vas-klasik.jpg" alt="" class="w-16 h-16 rounded-xl object-cover bg-stone-200 shrink-0 border border-[#E7E2D8]">
+                <div class="min-w-0 flex-1">
+                  <p id="m_nama_label" class="font-bold text-[#1C1917] text-sm sm:text-base truncate">Produk Gerabah</p>
+                  <p id="m_dimensi_label" class="hidden text-[11px] font-medium text-[#78716C] mt-0.5 tabular"></p>
+                  <p id="m_harga_label" class="text-xs font-bold text-[#B83D12] mt-1 tabular"></p>
+                </div>
+              </div>
+
+              <!-- Khusus Custom Bebas (tersembunyi untuk produk tersedia) -->
+              <div id="bungkusNamaCustom" class="field-group hidden">
+                <label for="nama_produk_custom" class="field-label">Nama / Bentuk Produk Custom</label>
+                <input type="text" id="nama_produk_custom" name="nama_produk_custom"
+                       value="<?= e($_POST['nama_produk_custom'] ?? '') ?>"
+                       placeholder="Misal: Pot bonsai oval diameter 40 cm" class="ui-input">
+              </div>
+
+              <!-- Baris Jumlah & Subtotal -->
+              <div class="flex flex-wrap items-center justify-between gap-4 p-3.5 rounded-2xl bg-[#FAF9F6] border border-[#E7E2D8]">
+                <div>
+                  <label for="jumlah" class="field-label block">Jumlah</label>
+                  <p id="infoEstimasi" class="text-sm font-extrabold text-[#B83D12] tabular mt-0.5"></p>
+                </div>
+                <div class="qty-stepper">
+                  <button type="button" onclick="ubahJumlah(-1)" aria-label="Kurangi jumlah">&minus;</button>
+                  <input type="number" id="jumlah" name="jumlah" min="1" max="1000" required
+                         value="<?= e((string) ($_POST['jumlah'] ?? '1')) ?>"
+                         oninput="perbaruiEstimasi()" class="tabular">
+                  <button type="button" onclick="ubahJumlah(1)" aria-label="Tambah jumlah">+</button>
+                </div>
+              </div>
+
+              <!-- Catatan -->
+              <div class="field-group">
+                <label for="catatan" class="field-label">
+                  Catatan <span id="labelWajibCustom" class="font-normal text-[#78716C]">(opsional)</span>
+                </label>
+                <textarea id="catatan" name="catatan" rows="2"
+                          placeholder="Warna, ukuran, atau permintaan khusus" class="ui-input"><?= e($_POST['catatan'] ?? '') ?></textarea>
+              </div>
+
+              <!-- Khusus Custom: Upload Foto Referensi -->
+              <div id="bungkusFotoCustom" class="field-group hidden">
+                <span class="field-label">Foto Referensi <span class="font-normal text-[#78716C]">(opsional)</span></span>
+                <label for="foto_referensi" id="labelDropzoneCustom" class="dropzone-box">
+                  <svg class="w-5 h-5 text-[#B83D12]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                  </svg>
+                  <span class="text-xs font-semibold text-[#1C1917]">Pilih foto contoh desain</span>
+                  <span class="text-[11px] text-[#78716C]">JPG, PNG, WebP &middot; Maks. 2 MB</span>
+                </label>
+                <input type="file" id="foto_referensi" name="foto_referensi" accept="image/jpeg,image/png,image/webp"
+                       onchange="previewFotoCustom(this)" class="hidden">
+
+                <div id="wrapPreviewCustom" class="hidden items-center gap-3 p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E2D8]">
+                  <img id="previewFotoCustomImg" src="" alt="Preview desain custom" class="w-12 h-12 rounded-lg object-cover shrink-0 bg-stone-200">
+                  <div class="min-w-0 flex-1">
+                    <p id="namaFotoCustom" class="text-xs font-semibold text-[#1C1917] truncate"></p>
+                    <button type="button" onclick="hapusFotoCustom()" class="text-[11px] font-semibold text-rose-600 hover:underline mt-0.5 cursor-pointer">
+                      Hapus
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div id="bungkusNamaCustom" class="field-group hidden">
-              <label for="nama_produk_custom" class="field-label">Bentuk Gerabah Custom</label>
-              <input type="text" id="nama_produk_custom" name="nama_produk_custom"
-                     value="<?= e($_POST['nama_produk_custom'] ?? '') ?>"
-                     placeholder="Contoh: Pot bonsai oval diameter 40 cm" class="ui-input">
+            <div class="form-actions flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+              <button type="button" onclick="tutupModal()" class="btn btn-neutral">Batal</button>
+              <button type="button" onclick="keLangkah(2)" class="btn btn-brand">Lanjut ke Lokasi &rarr;</button>
             </div>
+          </div>
 
-            <div class="field-group">
-              <label for="jumlah" class="field-label">Jumlah (Unit)</label>
-              <div class="flex items-center gap-2">
-                <button type="button" onclick="ubahJumlah(-1)" class="btn btn-outline btn-sm w-10 h-10 p-0 text-base">&minus;</button>
-                <input type="number" id="jumlah" name="jumlah" min="1" max="1000" required
-                       value="<?= e((string) ($_POST['jumlah'] ?? '1')) ?>"
-                       oninput="perbaruiEstimasi()" class="ui-input text-center font-bold tabular">
-                <button type="button" onclick="ubahJumlah(1)" class="btn btn-outline btn-sm w-10 h-10 p-0 text-base">+</button>
+          <!-- LANGKAH 2: Kontak + Peta Pilih Lokasi & Radius DIY -->
+          <div id="langkah2" class="hidden">
+            <div class="field-stack">
+              <div class="grid sm:grid-cols-2 gap-3.5">
+                <div class="field-group">
+                  <label for="nama_pelanggan" class="field-label">Nama Lengkap</label>
+                  <input type="text" id="nama_pelanggan" name="nama_pelanggan" required
+                         value="<?= e($_POST['nama_pelanggan'] ?? '') ?>"
+                         placeholder="Nama pemesan" class="ui-input">
+                </div>
+
+                <div class="field-group">
+                  <label for="no_hp" class="field-label">Nomor WhatsApp</label>
+                  <input type="tel" id="no_hp" name="no_hp" inputmode="tel" required
+                         value="<?= e($_POST['no_hp'] ?? '') ?>"
+                         placeholder="0812-3456-7890"
+                         oninput="maskNoHp(this)" class="ui-input tabular">
+                </div>
               </div>
-              <p id="infoEstimasi" class="text-xs font-semibold text-[#C2410C] tabular"></p>
+
+              <!-- Peta Penanda Lokasi -->
+              <div class="field-group">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="field-label">Titik Lokasi Pengiriman</span>
+                  <button type="button" onclick="gunakanGps()" class="btn btn-outline btn-sm">
+                    <svg class="w-3.5 h-3.5 text-[#B83D12]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+                    </svg>
+                    <span>Gunakan GPS</span>
+                  </button>
+                </div>
+
+                <div id="petaOrder" class="map-picker-box"></div>
+
+                <div class="space-y-1.5 mt-1">
+                  <p id="statusRadius" class="field-hint">
+                    Ketuk lokasi rumah di peta untuk mengisi alamat &amp; cek jarak (radius <?= (int) RADIUS_MAKS_KM ?> km DIY).
+                  </p>
+                  <div id="infoOngkirPeta" class="text-xs rounded-xl px-3 py-2 bg-orange-50/70 border border-orange-200/70 text-[#44403C]">
+                    Estimasi ongkir muncul otomatis setelah menandai peta (&le; <?= (int) $tarifOngkir['maks_unit'] ?> unit siap pakai).
+                  </div>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="wilayah" class="field-label">Kabupaten / Kota</label>
+                <select id="wilayah" name="wilayah" required onchange="cekWilayah(true)" class="ui-input">
+                  <option value="">-- Pilih wilayah pengiriman --</option>
+                  <?php foreach (WILAYAH_DIY as $w): ?>
+                    <option value="<?= e($w) ?>" <?= ($_POST['wilayah'] ?? '') === $w ? 'selected' : '' ?>><?= e($w) ?></option>
+                  <?php endforeach; ?>
+                  <option value="LUAR_DIY" <?= ($_POST['wilayah'] ?? '') === 'LUAR_DIY' ? 'selected' : '' ?>>Luar D.I. Yogyakarta (via WhatsApp)</option>
+                </select>
+                <div id="peringatanLuarDiy" class="hidden mt-1.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-2">
+                  <p>
+                    <strong>Pengiriman Luar DIY:</strong> Pesanan ke kota lain di Indonesia dilayani melalui WhatsApp agar dibantu pengemasan kayu &amp; ekspedisi.
+                  </p>
+                  <button type="button" onclick="pesanLuarDiyWa()" class="btn btn-emerald btn-sm">
+                    Pesan Luar DIY via WhatsApp &rarr;
+                  </button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="alamat" class="field-label">Alamat Lengkap</label>
+                <textarea id="alamat" name="alamat" rows="2" required
+                          placeholder="Jalan, nomor rumah, RT/RW, dan patokan terdekat" class="ui-input"><?= e($_POST['alamat'] ?? '') ?></textarea>
+              </div>
             </div>
 
-            <div class="field-group">
-              <label for="catatan" class="field-label">
-                Catatan <span id="labelWajibCustom" class="font-normal text-slate-400">(opsional)</span>
-              </label>
-              <textarea id="catatan" name="catatan" rows="2"
-                        placeholder="Ukuran, warna, atau detail custom" class="ui-input"><?= e($_POST['catatan'] ?? '') ?></textarea>
+            <div class="form-actions flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+              <button type="button" onclick="keLangkah(1)" class="btn btn-neutral">&larr; Kembali</button>
+              <button type="button" id="btnKePembayaran" onclick="keLangkah(3)" class="btn btn-brand">Lanjut ke Pembayaran &rarr;</button>
             </div>
           </div>
 
-          <div class="form-actions flex items-center justify-end gap-2.5">
-            <button type="button" onclick="tutupModal()" class="btn btn-neutral">Batal</button>
-            <button type="button" onclick="keLangkah(2)" class="btn btn-brand">Lanjut ke Pengiriman</button>
-          </div>
-        </div>
+          <!-- LANGKAH 3: Ringkasan & Pembayaran QRIS -->
+          <div id="langkah3" class="hidden">
+            <div class="field-stack">
+              <!-- Ringkasan Pesanan -->
+              <div class="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E7E2D8] space-y-2">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="text-[#78716C]">Produk</span>
+                  <span id="ringkasProdukBayar" class="font-bold text-[#1C1917] text-right"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="text-[#78716C]">Tujuan</span>
+                  <span id="ringkasWilayahBayar" class="font-semibold text-[#44403C] text-right"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="text-[#78716C]">Subtotal</span>
+                  <span id="ringkasSubtotalBayar" class="font-bold text-[#1C1917] text-right tabular"></span>
+                </div>
+                <div class="flex items-start justify-between gap-2 text-xs">
+                  <span class="text-[#78716C] shrink-0">Estimasi Ongkir</span>
+                  <span id="ringkasOngkirBayar" class="font-semibold text-[#44403C] text-right tabular"></span>
+                </div>
+                <div class="pt-2 border-t border-[#E7E2D8] flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-[#1C1917]">Estimasi Total</span>
+                  <span id="ringkasTotalBayar" class="text-base font-extrabold text-[#B83D12] tabular text-right"></span>
+                </div>
+                <p id="catatanOngkirBayar" class="field-hint">Tarif ongkir final dikonfirmasi melalui WhatsApp.</p>
+              </div>
 
-        <!-- LANGKAH 2 -->
-        <div id="langkah2" class="hidden">
-          <div class="field-stack">
-            <div class="field-group">
-              <label for="nama_pelanggan" class="field-label">Nama Pemesan</label>
-              <input type="text" id="nama_pelanggan" name="nama_pelanggan" required
-                     value="<?= e($_POST['nama_pelanggan'] ?? '') ?>"
-                     placeholder="Nama lengkap Anda" class="ui-input">
-            </div>
+              <!-- Pilih Metode Pembayaran -->
+              <div class="field-group">
+                <span class="field-label">Metode Pembayaran</span>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label class="flex items-start gap-2.5 p-3 rounded-xl border border-[#E7E2D8] bg-white cursor-pointer has-[:checked]:border-[#B83D12] has-[:checked]:bg-orange-50/60 transition">
+                    <input type="radio" name="metode_bayar" id="metode_qris" value="qris" class="mt-0.5"
+                           <?= ($_POST['metode_bayar'] ?? 'qris') === 'qris' ? 'checked' : '' ?> onchange="aturMetodeBayar()">
+                    <span>
+                      <span class="block text-xs font-bold text-[#1C1917]">QRIS Resmi</span>
+                      <span class="block text-[11px] text-[#78716C] mt-0.5">Scan &amp; unggah bukti bayar</span>
+                    </span>
+                  </label>
+                  <label class="flex items-start gap-2.5 p-3 rounded-xl border border-[#E7E2D8] bg-white cursor-pointer has-[:checked]:border-[#B83D12] has-[:checked]:bg-orange-50/60 transition">
+                    <input type="radio" name="metode_bayar" id="metode_wa" value="konfirmasi_wa" class="mt-0.5"
+                           <?= ($_POST['metode_bayar'] ?? '') === 'konfirmasi_wa' ? 'checked' : '' ?> onchange="aturMetodeBayar()">
+                    <span>
+                      <span class="block text-xs font-bold text-[#1C1917]">Konfirmasi WA Dulu</span>
+                      <span class="block text-[11px] text-[#78716C] mt-0.5">Tunggu total final / custom</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
 
-            <div class="field-group">
-              <label for="no_hp" class="field-label">Nomor WhatsApp</label>
-              <input type="tel" id="no_hp" name="no_hp" inputmode="tel" required
-                     value="<?= e($_POST['no_hp'] ?? '') ?>"
-                     placeholder="0812-3456-7890"
-                     oninput="maskNoHp(this)" class="ui-input tabular">
-            </div>
+              <!-- Panel QRIS Resmi + Download + Upload Bukti Wajib -->
+              <div id="panelQrisBayar" class="space-y-3">
+                <div id="infoCustomQris" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                  Untuk pesanan custom tanpa harga pasti, pilih <strong>Konfirmasi WA Dulu</strong> agar tidak perlu transfer sekarang.
+                </div>
 
-            <div class="field-group">
-              <label for="wilayah" class="field-label">Wilayah Kirim (Khusus D.I. Yogyakarta)</label>
-              <select id="wilayah" name="wilayah" required onchange="cekWilayah(true)" class="ui-input">
-                <option value="">-- Pilih Kabupaten / Kota --</option>
-                <?php foreach (WILAYAH_DIY as $w): ?>
-                  <option value="<?= e($w) ?>" <?= ($_POST['wilayah'] ?? '') === $w ? 'selected' : '' ?>><?= e($w) ?></option>
-                <?php endforeach; ?>
-                <option value="LUAR_DIY" <?= ($_POST['wilayah'] ?? '') === 'LUAR_DIY' ? 'selected' : '' ?>>Di Luar D.I. Yogyakarta</option>
-              </select>
-              <p id="peringatanLuarDiy" class="hidden text-xs font-medium text-rose-600 mt-1">
-                Pengiriman hanya melayani wilayah D.I. Yogyakarta (gerabah mudah pecah).
+                <?php if ($qrisAda): ?>
+                  <div class="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E7E2D8] text-center space-y-2.5">
+                    <div>
+                      <p class="text-xs font-bold text-[#1C1917]">RUMAH GERABAH DARNO PRODU</p>
+                      <p class="text-[11px] text-[#78716C]">NMID: ID1026653527048</p>
+                    </div>
+                    <a href="<?= e($qrisDownloadSrc) ?>" target="_blank" rel="noopener"
+                       class="inline-block bg-white p-3.5 rounded-xl border border-[#E7E2D8] shadow-2xs">
+                      <img src="assets/img/qris-pak-darno.png" alt="QRIS <?= e(UMKM_NAMA) ?>"
+                           class="mx-auto w-44 h-44 sm:w-48 sm:h-48 object-contain">
+                    </a>
+                    <div>
+                      <a href="<?= e($qrisDownloadSrc) ?>" download="QRIS-Rumah-Gerabah-Darno-Production.jpg"
+                         class="btn btn-outline btn-sm">
+                        <svg class="w-4 h-4 text-[#B83D12]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                        </svg>
+                        <span>Download QRIS</span>
+                      </a>
+                    </div>
+                  </div>
+                <?php endif; ?>
+
+                <div class="field-group">
+                  <span class="field-label">Bukti Pembayaran QRIS <span class="text-rose-600">*</span></span>
+                  <label for="bukti_bayar" id="labelDropzoneBukti" class="dropzone-box py-3.5">
+                    <svg class="w-5 h-5 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                    <span class="text-xs font-semibold text-[#1C1917]">Unggah screenshot bukti bayar</span>
+                    <span class="text-[11px] text-[#78716C]">JPG, PNG, WebP &middot; Maks. 2 MB</span>
+                  </label>
+                  <input type="file" id="bukti_bayar" name="bukti_bayar" accept="image/jpeg,image/png,image/webp"
+                         onchange="previewBuktiBayar(this)" class="hidden">
+
+                  <p id="peringatanBuktiWajib" class="hidden text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    Unggah bukti pembayaran QRIS terlebih dahulu, atau pilih <strong>Konfirmasi WA Dulu</strong>.
+                  </p>
+
+                  <div id="wrapPreviewBukti" class="hidden items-center gap-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <img id="previewBuktiImg" src="" alt="Preview bukti bayar" class="w-12 h-12 rounded-lg object-cover shrink-0 bg-white border border-emerald-200">
+                    <div class="min-w-0 flex-1">
+                      <p id="namaBuktiBayar" class="text-xs font-semibold text-[#1C1917] truncate"></p>
+                      <button type="button" onclick="hapusBuktiBayar()" class="text-[11px] font-semibold text-rose-600 hover:underline mt-0.5 cursor-pointer">
+                        Hapus
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p class="field-hint text-center">
+                Klik <strong>Kirim Pesanan</strong> agar pesanan tercatat otomatis di sistem kami.
               </p>
             </div>
 
-            <div class="field-group">
-              <label for="alamat" class="field-label">Alamat Lengkap</label>
-              <textarea id="alamat" name="alamat" rows="2" required
-                        placeholder="Jalan, RT/RW, Kalurahan, Kecamatan" class="ui-input"><?= e($_POST['alamat'] ?? '') ?></textarea>
+            <div class="form-actions flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+              <button type="button" onclick="keLangkah(2)" class="btn btn-neutral">&larr; Kembali</button>
+              <button type="submit" id="btnKirimPesanan" class="btn btn-brand">Kirim Pesanan</button>
             </div>
           </div>
-
-          <div class="form-actions flex items-center justify-between gap-2.5">
-            <button type="button" onclick="keLangkah(1)" class="btn btn-neutral">Kembali</button>
-            <button type="submit" id="btnKirimPesanan" class="btn btn-brand">Kirim Pesanan</button>
-          </div>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   </div>
 
   <script>
+    const UMKM_LAT = <?= json_encode(UMKM_LAT) ?>;
+    const UMKM_LNG = <?= json_encode(UMKM_LNG) ?>;
+    const RADIUS_MAKS_KM = <?= json_encode(RADIUS_MAKS_KM) ?>;
+    const ONGKIR_MAKS_UNIT = <?= json_encode((int) $tarifOngkir['maks_unit']) ?>;
+    const ONGKIR_ZONA = <?= json_encode($tarifOngkir['zona']) ?>;
+
     let hargaAktif = 0;
+    let maksStokAktif = 1000;
+    let petaOrder = null;
+    let markerPembeli = null;
+    let diLuarRadius = false;
+    let jarakAktifKm = null;
+
+    function hitungEstimasiOngkirJs(jarakKm, tipe, qty) {
+      if (tipe === 'custom' || qty > ONGKIR_MAKS_UNIT) {
+        return { ongkir: null, mode: 'wa_volume', label: 'Dihitung via WA sesuai volume/armada' };
+      }
+      if (jarakKm === null || Number.isNaN(jarakKm)) {
+        return { ongkir: null, mode: 'belum_pin', label: 'Konfirmasi via WA (belum tandai peta)' };
+      }
+      if (jarakKm > RADIUS_MAKS_KM) {
+        return { ongkir: null, mode: 'luar_radius', label: 'Di luar jangkauan pengiriman DIY' };
+      }
+      for (const z of ONGKIR_ZONA) {
+        if (jarakKm <= Number(z.maks_km)) {
+          const tarif = Math.max(0, Number(z.tarif));
+          const teksTarif = tarif === 0 ? 'Gratis Ongkir' : 'Rp ' + tarif.toLocaleString('id-ID');
+          return {
+            ongkir: tarif,
+            mode: 'zona',
+            zona: z.label,
+            label: teksTarif + ' (' + z.label + ' · final via WA)'
+          };
+        }
+      }
+      return { ongkir: null, mode: 'wa_jauh', label: 'Konfirmasi via WA (>30 km)' };
+    }
+
+    function perbaruiInfoOngkirPeta() {
+      const box = document.getElementById('infoOngkirPeta');
+      if (!box) return;
+      const tipe = document.getElementById('m_tipe_pesanan').value;
+      const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
+      const est = hitungEstimasiOngkirJs(jarakAktifKm, tipe, qty);
+
+      if (est.mode === 'wa_volume') {
+        box.className = 'text-xs rounded-xl px-3 py-2 bg-slate-100 border border-slate-200 text-slate-700';
+        box.innerHTML = '<strong>Ongkir:</strong> Dihitung via WA sesuai volume/armada' + (tipe === 'custom' ? ' (pesanan custom).' : ' (muatan &gt; ' + ONGKIR_MAKS_UNIT + ' unit).');
+      } else if (est.mode === 'zona') {
+        const teksNom = est.ongkir === 0 ? 'Gratis Ongkir' : 'Rp ' + est.ongkir.toLocaleString('id-ID');
+        box.className = 'text-xs rounded-xl px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
+        box.innerHTML = '<strong>Estimasi Ongkir:</strong> ' + teksNom + ' (' + est.zona + ') &mdash; <span class="font-medium">estimasi ongkir (final dikonfirmasi via WA)</span>.';
+      } else if (est.mode === 'wa_jauh') {
+        box.className = 'text-xs rounded-xl px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800';
+        box.innerHTML = '<strong>Estimasi Ongkir:</strong> Konfirmasi via WA (jarak &gt; 30 km dari Kasongan).';
+      } else if (est.mode === 'luar_radius') {
+        box.className = 'text-xs rounded-xl px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
+        box.innerHTML = '<strong>Di luar jangkauan:</strong> Maksimal pengiriman radius ' + RADIUS_MAKS_KM + ' km area D.I. Yogyakarta.';
+      } else {
+        box.className = 'text-xs rounded-xl px-3 py-2 bg-orange-50/80 border border-orange-200/80 text-slate-700';
+        box.innerHTML = 'Tandai titik rumah di peta untuk melihat <strong>estimasi ongkir zona radius</strong> (khusus produk tersedia &le; ' + ONGKIR_MAKS_UNIT + ' unit).';
+      }
+    }
+
+    function toggleMenuMobile() {
+      const menu = document.getElementById('menuMobile');
+      const btn = document.getElementById('btnMenuMobile');
+      const buka = menu.classList.contains('hidden');
+      menu.classList.toggle('hidden', !buka);
+      document.getElementById('icoMenuOpen').classList.toggle('hidden', buka);
+      document.getElementById('icoMenuClose').classList.toggle('hidden', !buka);
+      if (btn) btn.setAttribute('aria-expanded', buka ? 'true' : 'false');
+    }
+
+    function tutupMenuMobile() {
+      const menu = document.getElementById('menuMobile');
+      if (!menu || menu.classList.contains('hidden')) return;
+      menu.classList.add('hidden');
+      document.getElementById('icoMenuOpen').classList.remove('hidden');
+      document.getElementById('icoMenuClose').classList.add('hidden');
+      const btn = document.getElementById('btnMenuMobile');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth >= 768) tutupMenuMobile();
+    });
+
+    let katAktif = 'semua';
+    let produkDetailAktif = null;
 
     function filterKatalog(kat, btn) {
-      document.querySelectorAll('.kartu-produk').forEach((el) => {
-        el.classList.toggle('hidden', kat !== 'semua' && el.dataset.kat !== kat);
-      });
+      katAktif = kat;
       document.querySelectorAll('.tab-kat').forEach((b) => {
         b.classList.toggle('active', b === btn);
       });
+      terapkanFilterKatalog();
     }
+
+    function terapkanFilterKatalog() {
+      const q = (document.getElementById('cariKatalog')?.value || '').trim().toLowerCase();
+      let tampil = 0;
+      document.querySelectorAll('.kartu-produk').forEach((el) => {
+        const cocokKat = katAktif === 'semua' || el.dataset.kat === katAktif;
+        const cocokCari = q === '' || (el.dataset.cari || '').includes(q);
+        const sembunyi = !(cocokKat && cocokCari);
+        el.classList.toggle('hidden', sembunyi);
+        if (!sembunyi) tampil++;
+      });
+      const kosong = document.getElementById('kosongKatalog');
+      if (kosong) kosong.classList.toggle('hidden', tampil > 0);
+    }
+
+    function bukaDetailProduk(p) {
+      produkDetailAktif = p;
+      const isCustom = p.kategori === 'custom';
+      const stok = Number(p.stok || 0);
+      const habis = !isCustom && stok <= 0;
+
+      document.getElementById('d_foto').src = p.foto;
+      document.getElementById('d_foto').alt = p.nama;
+      document.getElementById('d_nama').textContent = p.nama;
+      document.getElementById('d_deskripsi').textContent = p.deskripsi || '-';
+
+      const katBadge = document.getElementById('d_kat_badge');
+      katBadge.textContent = isCustom ? 'Custom' : 'Tersedia';
+      katBadge.className = 'badge shadow-xs ' + (isCustom ? 'bg-slate-900/90 text-white' : 'bg-white/95 text-slate-800');
+
+      const stokBadge = document.getElementById('d_stok_badge');
+      if (isCustom) {
+        stokBadge.classList.add('hidden');
+      } else {
+        stokBadge.classList.remove('hidden');
+        if (habis) {
+          stokBadge.textContent = 'Stok Habis';
+          stokBadge.className = 'badge bg-rose-600 text-white shadow-xs';
+        } else if (stok <= 5) {
+          stokBadge.textContent = 'Sisa ' + stok + ' ' + p.satuan;
+          stokBadge.className = 'badge bg-amber-500 text-white shadow-xs tabular';
+        } else {
+          stokBadge.textContent = 'Stok ' + stok + ' ' + p.satuan;
+          stokBadge.className = 'badge bg-emerald-600 text-white shadow-xs tabular';
+        }
+      }
+
+      const ratWrap = document.getElementById('d_rating_wrap');
+      if (p.rating && Number(p.ulasan) > 0) {
+        document.getElementById('d_rating_val').textContent = p.rating + ' (' + p.ulasan + ')';
+        ratWrap.classList.remove('hidden');
+        ratWrap.classList.add('inline-flex');
+      } else {
+        ratWrap.classList.add('hidden');
+        ratWrap.classList.remove('inline-flex');
+      }
+
+      const dimItems = [
+        ['Tinggi', p.tinggi_cm],
+        ['Lebar', p.lebar_cm],
+        ['Diameter', p.diameter_cm],
+      ].filter(([, v]) => (v || '').trim() !== '');
+
+      const dimWrap = document.getElementById('d_dimensi_wrap');
+      const dimGrid = document.getElementById('d_dimensi_grid');
+      if (dimItems.length > 0) {
+        dimGrid.innerHTML = '';
+        dimItems.forEach(([label, val]) => {
+          const sudahSatuan = /(cm|mm|m|custom|request)/i.test(val);
+          const card = document.createElement('div');
+          card.className = 'p-2.5 rounded-xl bg-stone-50 border border-stone-200/90 text-center';
+          const pLbl = document.createElement('p');
+          pLbl.className = 'text-[10px] font-semibold text-slate-400 uppercase';
+          pLbl.textContent = label;
+          const pVal = document.createElement('p');
+          pVal.className = 'text-xs sm:text-sm font-bold text-slate-800 mt-0.5 tabular';
+          pVal.textContent = val + (sudahSatuan ? '' : ' cm');
+          card.appendChild(pLbl);
+          card.appendChild(pVal);
+          dimGrid.appendChild(card);
+        });
+        dimWrap.classList.remove('hidden');
+      } else {
+        dimWrap.classList.add('hidden');
+      }
+
+      const harga = Number(p.harga || 0);
+      document.getElementById('d_harga').textContent = harga > 0
+        ? (isCustom ? 'Mulai ' : '') + 'Rp ' + harga.toLocaleString('id-ID') + ' / ' + p.satuan
+        : 'Sesuai desain';
+
+      const btnPesan = document.getElementById('d_btn_pesan');
+      btnPesan.disabled = habis;
+      btnPesan.textContent = habis ? 'Stok Habis' : 'Pesan Sekarang →';
+
+      const body = document.getElementById('detailProdukBody');
+      if (body) body.scrollTop = 0;
+      document.getElementById('modalDetailProduk').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function tutupDetailProduk() {
+      document.getElementById('modalDetailProduk').classList.add('hidden');
+      document.body.style.overflow = '';
+    }
+
+    function pesanDariDetail() {
+      const p = produkDetailAktif;
+      tutupDetailProduk();
+      if (p) bukaModalProduk(p);
+    }
+
+    document.getElementById('modalDetailProduk').addEventListener('click', (e) => {
+      if (e.target.id === 'modalDetailProduk') tutupDetailProduk();
+    });
 
     function ubahJumlah(delta) {
       const inp = document.getElementById('jumlah');
-      const next = Math.max(1, Math.min(1000, Number(inp.value || 1) + delta));
+      const next = Math.max(1, Math.min(maksStokAktif, Number(inp.value || 1) + delta));
       inp.value = String(next);
       perbaruiEstimasi();
     }
 
     function bukaModalProduk(p) {
       hargaAktif = Number(p.harga || 0);
+      const isCustom = p.kategori === 'custom';
+      maksStokAktif = isCustom ? 1000 : Math.max(1, Number(p.stok || 1));
+      const inpJumlah = document.getElementById('jumlah');
+      inpJumlah.max = String(maksStokAktif);
+      inpJumlah.value = '1';
+
       document.getElementById('m_produk_id').value = String(p.id);
       document.getElementById('m_tipe_pesanan').value = p.kategori;
+      document.getElementById('badgeTipeModal').textContent = isCustom ? 'Pesanan Custom' : 'Produk Tersedia';
+      document.getElementById('judulModal').textContent = isCustom ? 'Pesan Gerabah Custom' : 'Pesan Produk';
+
       document.getElementById('previewProduk').classList.remove('hidden');
       document.getElementById('bungkusNamaCustom').classList.add('hidden');
       document.getElementById('nama_produk_custom').value = '';
@@ -477,13 +1281,27 @@ $csrf = csrf_token();
 
       document.getElementById('m_foto').src = p.foto;
       document.getElementById('m_nama_label').textContent = p.nama;
-      document.getElementById('m_harga_label').textContent = hargaAktif > 0
-        ? (p.kategori === 'custom' ? 'Mulai ' : '') + 'Rp ' + hargaAktif.toLocaleString('id-ID') + ' / ' + p.satuan
-        : 'Harga sesuai desain (konfirmasi WA)';
+      const elDim = document.getElementById('m_dimensi_label');
+      if (p.dimensi) {
+        elDim.textContent = 'Ukuran: ' + p.dimensi;
+        elDim.classList.remove('hidden');
+      } else {
+        elDim.textContent = '';
+        elDim.classList.add('hidden');
+      }
+      const teksStok = isCustom ? '' : ' · Stok ' + maksStokAktif + ' ' + p.satuan;
+      document.getElementById('m_harga_label').textContent = (hargaAktif > 0
+        ? (isCustom ? 'Mulai ' : '') + 'Rp ' + hargaAktif.toLocaleString('id-ID') + ' / ' + p.satuan
+        : 'Harga sesuai desain (konfirmasi WA)') + teksStok;
 
-      const isCustom = p.kategori === 'custom';
-      document.getElementById('labelWajibCustom').textContent = isCustom ? '(wajib untuk custom)' : '(opsional)';
+      document.getElementById('labelWajibCustom').textContent = isCustom ? '(wajib detail ukuran/bentuk)' : '(opsional)';
       document.getElementById('catatan').required = isCustom;
+      document.getElementById('bungkusFotoCustom').classList.toggle('hidden', !isCustom);
+      if (!isCustom) hapusFotoCustom();
+      hapusBuktiBayar();
+      document.getElementById('metode_qris').checked = !isCustom;
+      document.getElementById('metode_wa').checked = isCustom;
+      aturMetodeBayar();
 
       perbaruiEstimasi();
       keLangkah(1);
@@ -492,17 +1310,131 @@ $csrf = csrf_token();
 
     function bukaModalCustom() {
       hargaAktif = 0;
+      maksStokAktif = 1000;
+      const inpJumlah = document.getElementById('jumlah');
+      inpJumlah.max = '1000';
+      inpJumlah.value = '1';
       document.getElementById('m_produk_id').value = '0';
       document.getElementById('m_tipe_pesanan').value = 'custom';
+      document.getElementById('badgeTipeModal').textContent = 'Pesanan Custom';
+      document.getElementById('judulModal').textContent = 'Request Gerabah Custom';
       document.getElementById('previewProduk').classList.add('hidden');
       document.getElementById('bungkusNamaCustom').classList.remove('hidden');
       document.getElementById('nama_produk_custom').required = true;
       document.getElementById('labelWajibCustom').textContent = '(wajib ukuran/detail custom)';
       document.getElementById('catatan').required = true;
+      document.getElementById('bungkusFotoCustom').classList.remove('hidden');
+      hapusBuktiBayar();
+      document.getElementById('metode_qris').checked = false;
+      document.getElementById('metode_wa').checked = true;
+      aturMetodeBayar();
 
       perbaruiEstimasi();
       keLangkah(1);
       tampilModal(true);
+    }
+
+    function aturMetodeBayar() {
+      const pakaiQris = document.getElementById('metode_qris')?.checked ?? false;
+      const panel = document.getElementById('panelQrisBayar');
+      if (panel) panel.classList.toggle('hidden', !pakaiQris);
+      const isCustom = document.getElementById('m_tipe_pesanan').value === 'custom' || hargaAktif <= 0;
+      const infoCustom = document.getElementById('infoCustomQris');
+      if (infoCustom) infoCustom.classList.toggle('hidden', !isCustom);
+      if (!pakaiQris) sembunyikanPeringatanBukti();
+    }
+
+    function sembunyikanPeringatanBukti() {
+      const warn = document.getElementById('peringatanBuktiWajib');
+      if (warn) warn.classList.add('hidden');
+      const dz = document.getElementById('labelDropzoneBukti');
+      if (dz) dz.classList.remove('border-rose-400', 'bg-rose-50/70');
+    }
+
+    function previewBuktiBayar(input) {
+      const file = input.files?.[0];
+      if (!file) { hapusBuktiBayar(); return; }
+      if (file.size > 2 * 1024 * 1024) {
+        hapusBuktiBayar();
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran bukti transfer maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+        } else {
+          alert('Ukuran bukti transfer maksimal 2 MB.');
+        }
+        return;
+      }
+      sembunyikanPeringatanBukti();
+      document.getElementById('previewBuktiImg').src = URL.createObjectURL(file);
+      document.getElementById('namaBuktiBayar').textContent = file.name;
+      document.getElementById('labelDropzoneBukti').classList.add('hidden');
+      const wrap = document.getElementById('wrapPreviewBukti');
+      wrap.classList.remove('hidden');
+      wrap.classList.add('flex');
+    }
+
+    function hapusBuktiBayar() {
+      const inp = document.getElementById('bukti_bayar');
+      if (inp) inp.value = '';
+      const lbl = document.getElementById('labelDropzoneBukti');
+      if (lbl) lbl.classList.remove('hidden');
+      const wrap = document.getElementById('wrapPreviewBukti');
+      if (wrap) {
+        wrap.classList.add('hidden');
+        wrap.classList.remove('flex');
+      }
+      sembunyikanPeringatanBukti();
+    }
+
+    document.getElementById('formPesanan').addEventListener('submit', (e) => {
+      const pakaiQris = document.getElementById('metode_qris')?.checked ?? false;
+      const fileBukti = document.getElementById('bukti_bayar')?.files?.[0];
+      if (pakaiQris && !fileBukti) {
+        e.preventDefault();
+        const warn = document.getElementById('peringatanBuktiWajib');
+        const dz = document.getElementById('labelDropzoneBukti');
+        if (warn) warn.classList.remove('hidden');
+        if (dz) {
+          dz.classList.add('border-rose-400', 'bg-rose-50/70');
+          dz.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({
+            icon: 'warning',
+            title: 'Bukti Pembayaran Belum Dimasukkan',
+            text: 'Silakan unggah screenshot bukti pembayaran QRIS terlebih dahulu untuk melanjutkan pesanan, atau pilih metode "Konfirmasi WA Dulu".',
+            confirmButtonText: 'Unggah Bukti Sekarang',
+            confirmButtonColor: '#C2410C'
+          });
+        }
+      }
+    });
+
+    function previewFotoCustom(input) {
+      const file = input.files?.[0];
+      if (!file) { hapusFotoCustom(); return; }
+      if (file.size > 2 * 1024 * 1024) {
+        hapusFotoCustom();
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran foto maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+        } else {
+          alert('Ukuran foto maksimal 2 MB.');
+        }
+        return;
+      }
+      document.getElementById('previewFotoCustomImg').src = URL.createObjectURL(file);
+      document.getElementById('namaFotoCustom').textContent = file.name;
+      document.getElementById('labelDropzoneCustom').classList.add('hidden');
+      const wrap = document.getElementById('wrapPreviewCustom');
+      wrap.classList.remove('hidden');
+      wrap.classList.add('flex');
+    }
+
+    function hapusFotoCustom() {
+      document.getElementById('foto_referensi').value = '';
+      document.getElementById('labelDropzoneCustom').classList.remove('hidden');
+      const wrap = document.getElementById('wrapPreviewCustom');
+      wrap.classList.add('hidden');
+      wrap.classList.remove('flex');
     }
 
     function tampilModal(buka) {
@@ -518,39 +1450,241 @@ $csrf = csrf_token();
       if (e.target.id === 'modalPesan') tutupModal();
     });
 
+    function fokusField(id, pesan) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setTimeout(() => el.focus(), 120);
+      }
+      if (typeof Swal !== 'undefined') {
+        Swal.fire({ toast: true, position: 'top', showConfirmButton: false, timer: 2600, icon: 'warning', title: pesan });
+      }
+    }
+
     function keLangkah(step) {
-      if (step === 2) {
+      if (step >= 2) {
         const tipe = document.getElementById('m_tipe_pesanan').value;
         const pid = Number(document.getElementById('m_produk_id').value || 0);
         const customNama = document.getElementById('nama_produk_custom').value.trim();
         const qty = Number(document.getElementById('jumlah').value || 0);
         const cat = document.getElementById('catatan').value.trim();
 
-        if (pid === 0 && customNama === '') { document.getElementById('nama_produk_custom').focus(); return; }
-        if (qty < 1) { document.getElementById('jumlah').focus(); return; }
-        if (tipe === 'custom' && cat === '') { document.getElementById('catatan').focus(); return; }
+        if (pid === 0 && customNama === '') { fokusField('nama_produk_custom', 'Isi nama/bentuk produk custom dulu'); return; }
+        if (qty < 1) { fokusField('jumlah', 'Jumlah minimal 1 unit'); return; }
+        if (tipe === 'custom' && cat === '') { fokusField('catatan', 'Tuliskan detail ukuran/bentuk custom'); return; }
+      }
+
+      if (step === 3) {
+        const nama = document.getElementById('nama_pelanggan').value.trim();
+        const hp = document.getElementById('no_hp').value.replace(/\D/g, '');
+        const wil = document.getElementById('wilayah').value;
+        const alm = document.getElementById('alamat').value.trim();
+
+        if (nama.length < 2) { fokusField('nama_pelanggan', 'Isi nama pemesan terlebih dahulu'); return; }
+        if (hp.length < 9) { fokusField('no_hp', 'Isi nomor WhatsApp aktif (9–15 digit)'); return; }
+        if (wil === '' || wil === 'LUAR_DIY' || diLuarRadius) { cekWilayah(true); fokusField('wilayah', 'Pilih wilayah pengiriman D.I. Yogyakarta'); return; }
+        if (alm.length < 8) { fokusField('alamat', 'Lengkapi alamat pengiriman terlebih dahulu'); return; }
+
+        const pid = Number(document.getElementById('m_produk_id').value || 0);
+        const tipe = document.getElementById('m_tipe_pesanan').value;
+        const namaItem = pid > 0 ? document.getElementById('m_nama_label').textContent : document.getElementById('nama_produk_custom').value.trim();
+        const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
+        const subtotal = hargaAktif > 0 ? hargaAktif * qty : 0;
+        const estOngkir = hitungEstimasiOngkirJs(jarakAktifKm, tipe, qty);
+
+        document.getElementById('ringkasProdukBayar').textContent = namaItem + ' × ' + qty;
+        document.getElementById('ringkasWilayahBayar').textContent = wil + (jarakAktifKm !== null ? ' (~' + jarakAktifKm.toFixed(1) + ' km)' : '');
+        document.getElementById('ringkasSubtotalBayar').textContent = subtotal > 0 ? 'Rp ' + subtotal.toLocaleString('id-ID') : 'Sesuai desain (WA)';
+        document.getElementById('ringkasOngkirBayar').textContent = estOngkir.label;
+
+        if (subtotal > 0 && estOngkir.ongkir !== null) {
+          document.getElementById('ringkasTotalBayar').textContent = 'Rp ' + (subtotal + estOngkir.ongkir).toLocaleString('id-ID');
+          document.getElementById('catatanOngkirBayar').textContent = 'Sudah termasuk estimasi ongkir ' + estOngkir.zona + ' (final dikonfirmasi via WA).';
+        } else if (subtotal > 0) {
+          document.getElementById('ringkasTotalBayar').textContent = 'Rp ' + subtotal.toLocaleString('id-ID') + ' + ongkir';
+          document.getElementById('catatanOngkirBayar').textContent = estOngkir.label + '.';
+        } else {
+          document.getElementById('ringkasTotalBayar').textContent = 'Dikonfirmasi via WA';
+          document.getElementById('catatanOngkirBayar').textContent = 'Harga custom & ongkir dikonfirmasi via WA sesuai volume/armada.';
+        }
+        aturMetodeBayar();
       }
 
       document.getElementById('langkah1').classList.toggle('hidden', step !== 1);
       document.getElementById('langkah2').classList.toggle('hidden', step !== 2);
-      document.getElementById('subModal').textContent = step === 1
-        ? 'Langkah 1 dari 2 · Detail Produk'
-        : 'Langkah 2 dari 2 · Pengiriman DIY';
+      document.getElementById('langkah3').classList.toggle('hidden', step !== 3);
+
+      const modalBody = document.getElementById('modalOrderBody');
+      if (modalBody) modalBody.scrollTop = 0;
+
+      const subTeks = {
+        1: 'Langkah 1 dari 3 · Detail Pesanan',
+        2: 'Langkah 2 dari 3 · Lokasi & Pengiriman DIY',
+        3: 'Langkah 3 dari 3 · Pembayaran & Konfirmasi',
+      };
+      document.getElementById('subModal').textContent = subTeks[step] || '';
 
       const d1 = document.getElementById('dotStep1');
       const d2 = document.getElementById('dotStep2');
-      const line = document.getElementById('lineStep');
+      const d3 = document.getElementById('dotStep3');
+      const l12 = document.getElementById('lineStep12');
+      const l23 = document.getElementById('lineStep23');
 
       d1.className = step === 1 ? 'step-dot active' : 'step-dot done';
       d1.textContent = step === 1 ? '1' : '✓';
-      d2.className = step === 2 ? 'step-dot active' : 'step-dot';
-      line.className = step === 2 ? 'step-line done' : 'step-line';
+      d2.className = step === 2 ? 'step-dot active' : (step > 2 ? 'step-dot done' : 'step-dot');
+      d2.textContent = step > 2 ? '✓' : '2';
+      d3.className = step === 3 ? 'step-dot active' : 'step-dot';
+      l12.className = step >= 2 ? 'step-line done' : 'step-line';
+      l23.className = step >= 3 ? 'step-line done' : 'step-line';
+
+      if (step === 2) {
+        perbaruiInfoOngkirPeta();
+        setTimeout(inisialisasiPeta, 100);
+      }
+    }
+
+    function hitungJarakKm(lat1, lng1, lat2, lng2) {
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+
+    function inisialisasiPeta() {
+      if (typeof L === 'undefined') return;
+      if (!petaOrder) {
+        petaOrder = L.map('petaOrder', { zoomControl: true }).setView([UMKM_LAT, UMKM_LNG], 11);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '&copy; OpenStreetMap',
+          maxZoom: 19
+        }).addTo(petaOrder);
+
+        // Titik toko & lingkaran radius pengiriman
+        L.circle([UMKM_LAT, UMKM_LNG], {
+          radius: RADIUS_MAKS_KM * 1000,
+          color: '#C2410C',
+          weight: 1.5,
+          fillColor: '#C2410C',
+          fillOpacity: 0.08
+        }).addTo(petaOrder);
+
+        L.circleMarker([UMKM_LAT, UMKM_LNG], {
+          radius: 7,
+          color: '#FFFFFF',
+          weight: 2,
+          fillColor: '#422007',
+          fillOpacity: 1
+        }).addTo(petaOrder).bindPopup('<strong><?= e(UMKM_NAMA) ?></strong><br><?= e(UMKM_LOKASI) ?>');
+
+        petaOrder.on('click', (e) => tandaiLokasi(e.latlng.lat, e.latlng.lng, true));
+
+        const savedLat = parseFloat(document.getElementById('m_lat').value);
+        const savedLng = parseFloat(document.getElementById('m_lng').value);
+        if (!Number.isNaN(savedLat) && !Number.isNaN(savedLng)) {
+          tandaiLokasi(savedLat, savedLng, false);
+        }
+      }
+      petaOrder.invalidateSize();
+    }
+
+    async function tandaiLokasi(lat, lng, fetchAlamat) {
+      if (!petaOrder) return;
+      if (!markerPembeli) {
+        markerPembeli = L.marker([lat, lng], { draggable: true }).addTo(petaOrder);
+        markerPembeli.on('dragend', () => {
+          const pos = markerPembeli.getLatLng();
+          tandaiLokasi(pos.lat, pos.lng, true);
+        });
+      } else {
+        markerPembeli.setLatLng([lat, lng]);
+      }
+      petaOrder.panTo([lat, lng]);
+
+      document.getElementById('m_lat').value = lat.toFixed(6);
+      document.getElementById('m_lng').value = lng.toFixed(6);
+
+      const jarak = hitungJarakKm(UMKM_LAT, UMKM_LNG, lat, lng);
+      jarakAktifKm = jarak;
+      diLuarRadius = jarak > RADIUS_MAKS_KM;
+      perbaruiInfoOngkirPeta();
+      const statusEl = document.getElementById('statusRadius');
+
+      if (diLuarRadius) {
+        statusEl.className = 'text-xs font-semibold text-rose-600';
+        statusEl.textContent = `✕ Jarak ${jarak.toFixed(1)} km dari Kasongan (melebihi batas radius ${RADIUS_MAKS_KM} km DIY).`;
+        document.getElementById('wilayah').value = 'LUAR_DIY';
+        cekWilayah(true);
+        return;
+      }
+
+      statusEl.className = 'text-xs font-semibold text-emerald-700';
+      statusEl.textContent = `✓ Jarak ${jarak.toFixed(1)} km dari Kasongan · Dalam jangkauan pengiriman (mengambil alamat...)`;
+      cekWilayah(false);
+
+      if (!fetchAlamat) {
+        statusEl.textContent = `✓ Jarak ${jarak.toFixed(1)} km dari Kasongan · Dalam jangkauan pengiriman.`;
+        return;
+      }
+
+      // shortcut: memakai Nominatim OpenStreetMap gratis (tanpa billing/API key Google); rate limit 1 req/detik.
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=id`);
+        if (!res.ok) throw new Error('Gagal');
+        const data = await res.json();
+        const addr = data.address || {};
+        const gabung = [
+          addr.road,
+          addr.hamlet || addr.neighbourhood || addr.suburb || addr.village,
+          addr.city_district || addr.subdistrict || addr.district,
+          addr.city || addr.county || addr.regency,
+          addr.state
+        ].filter(Boolean);
+        document.getElementById('alamat').value = gabung.length ? gabung.join(', ') : (data.display_name || '');
+
+        const teksWilayah = JSON.stringify(addr).toLowerCase();
+        const selWil = document.getElementById('wilayah');
+        if (teksWilayah.includes('bantul')) selWil.value = 'Kabupaten Bantul';
+        else if (teksWilayah.includes('sleman')) selWil.value = 'Kabupaten Sleman';
+        else if (teksWilayah.includes('kulon progo')) selWil.value = 'Kabupaten Kulon Progo';
+        else if (teksWilayah.includes('gunungkidul') || teksWilayah.includes('gunung kidul')) selWil.value = 'Kabupaten Gunungkidul';
+        else if (teksWilayah.includes('yogyakarta')) selWil.value = 'Kota Yogyakarta';
+        else selWil.value = 'LUAR_DIY';
+
+        statusEl.textContent = `✓ Jarak ${jarak.toFixed(1)} km dari Kasongan · Alamat terisi otomatis (silakan lengkapi nomor rumah/patokan).`;
+        cekWilayah(selWil.value === 'LUAR_DIY');
+      } catch (err) {
+        statusEl.textContent = `✓ Jarak ${jarak.toFixed(1)} km dari Kasongan · Gagal membaca alamat otomatis, silakan ketik alamat manual.`;
+      }
+    }
+
+    function gunakanGps() {
+      if (!navigator.geolocation) {
+        if (typeof Swal !== 'undefined') Swal.fire({ icon: 'info', title: 'GPS tidak tersedia', text: 'Silakan klik langsung titik rumah Anda di peta.', confirmButtonColor: '#C2410C' });
+        return;
+      }
+      const statusEl = document.getElementById('statusRadius');
+      statusEl.className = 'text-xs text-slate-500';
+      statusEl.textContent = 'Mencari titik GPS Anda...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          inisialisasiPeta();
+          petaOrder.setView([pos.coords.latitude, pos.coords.longitude], 15);
+          tandaiLokasi(pos.coords.latitude, pos.coords.longitude, true);
+        },
+        () => {
+          statusEl.className = 'text-xs text-rose-600';
+          statusEl.textContent = 'Izin lokasi ditolak. Klik langsung titik rumah Anda di peta.';
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
     }
 
     function perbaruiEstimasi() {
       const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
       document.getElementById('infoEstimasi').textContent = hargaAktif > 0
-        ? 'Estimasi subtotal: Rp ' + (hargaAktif * qty).toLocaleString('id-ID')
+        ? 'Subtotal: Rp ' + (hargaAktif * qty).toLocaleString('id-ID')
         : 'Harga dikonfirmasi via WhatsApp';
     }
 
@@ -561,28 +1695,59 @@ $csrf = csrf_token();
       input.value = [parts[1], parts[2], parts[3]].filter(Boolean).join('-');
     }
 
-    function cekWilayah(tampilAlert = false) {
-      const luar = document.getElementById('wilayah').value === 'LUAR_DIY';
-      document.getElementById('peringatanLuarDiy').classList.toggle('hidden', !luar);
-      document.getElementById('btnKirimPesanan').disabled = luar;
+    function pesanLuarDiyWa() {
+      const pid = Number(document.getElementById('m_produk_id').value || 0);
+      const produk = pid > 0
+        ? document.getElementById('m_nama_label').textContent
+        : (document.getElementById('nama_produk_custom').value.trim() || 'Gerabah Custom');
+      const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
+      const nama = document.getElementById('nama_pelanggan').value.trim() || '-';
+      const alamat = document.getElementById('alamat').value.trim() || '(akan diinfokan)';
+      const catatan = document.getElementById('catatan').value.trim();
+      const baris = [
+        'Halo <?= e(UMKM_NAMA) ?>, saya ingin memesan khusus untuk pengiriman LUAR D.I. Yogyakarta:',
+        '',
+        'Nama: ' + nama,
+        'Produk: ' + produk,
+        'Jumlah: ' + qty + ' unit',
+        'Alamat Tujuan: ' + alamat,
+      ];
+      if (catatan) baris.push('Catatan: ' + catatan);
+      baris.push('', 'Mohon info ongkir ekspedisi & pengemasannya. Terima kasih.');
+      window.open('https://wa.me/' + <?= json_encode(UMKM_WHATSAPP) ?> + '?text=' + encodeURIComponent(baris.join('\n')), '_blank', 'noopener');
+    }
 
-      if (luar && tampilAlert && typeof Swal !== 'undefined') {
-        Swal.fire({
-          icon: 'warning',
-          title: 'Di Luar Wilayah DIY',
-          text: 'Pengiriman hanya melayani wilayah D.I. Yogyakarta karena gerabah mudah pecah.',
-          confirmButtonText: 'Mengerti',
-          confirmButtonColor: '#C2410C'
-        });
+    function cekWilayah(scrollKeInfo = false) {
+      const luarWilayah = document.getElementById('wilayah').value === 'LUAR_DIY';
+      const ditolak = luarWilayah || diLuarRadius;
+      const box = document.getElementById('peringatanLuarDiy');
+      box.classList.toggle('hidden', !ditolak);
+      const btnBayar = document.getElementById('btnKePembayaran');
+      if (btnBayar) btnBayar.disabled = ditolak;
+      document.getElementById('btnKirimPesanan').disabled = ditolak;
+
+      if (ditolak && scrollKeInfo) {
+        box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     }
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!document.getElementById('modalDetailProduk').classList.contains('hidden')) tutupDetailProduk();
+        if (!document.getElementById('modalPesan').classList.contains('hidden')) tutupModal();
+      }
+    });
+
     <?php if ($bukaModalOtomatis): ?>
+    const isCustomReload = document.getElementById('m_tipe_pesanan').value === 'custom';
+    document.getElementById('badgeTipeModal').textContent = isCustomReload ? 'Pesanan Custom' : 'Produk Tersedia';
     if (document.getElementById('m_produk_id').value === '0') {
       document.getElementById('previewProduk').classList.add('hidden');
       document.getElementById('bungkusNamaCustom').classList.remove('hidden');
     }
-    keLangkah(2);
+    document.getElementById('bungkusFotoCustom').classList.toggle('hidden', !isCustomReload);
+    aturMetodeBayar();
+    keLangkah(<?= (int) ($langkahReload ?? 2) ?>);
     cekWilayah(false);
     <?php endif; ?>
 
@@ -591,14 +1756,22 @@ $csrf = csrf_token();
       Swal.fire({
         icon: 'success',
         title: 'Pesanan Tercatat',
-        html: 'Kode pesanan Anda: <b><?= e($pesanSuksesOrder['kode']) ?></b>',
+        html: 'Kode pesanan Anda: <b><?= e($pesanSuksesOrder['kode']) ?></b>'
+            + '<br><span class="text-xs text-slate-500">Konfirmasi total &amp; ongkir via WhatsApp, atau pantau status &amp; QRIS resmi di link pantau.</span>',
         confirmButtonText: 'Buka WhatsApp Pak Darno',
         confirmButtonColor: '#059669',
+        showDenyButton: true,
+        denyButtonText: 'Pantau & QRIS',
+        denyButtonColor: '#422007',
         showCancelButton: true,
         cancelButtonText: 'Tutup',
         cancelButtonColor: '#64748B'
       }).then((res) => {
-        if (res.isConfirmed) window.open(<?= json_encode($pesanSuksesOrder['wa_link']) ?>, '_blank', 'noopener');
+        if (res.isConfirmed) {
+          window.open(<?= json_encode($pesanSuksesOrder['wa_link']) ?>, '_blank', 'noopener');
+        } else if (res.isDenied && <?= json_encode(!empty($pesanSuksesOrder['pantau_url'])) ?>) {
+          window.location.href = <?= json_encode((string) ($pesanSuksesOrder['pantau_url'] ?? '')) ?>;
+        }
       });
     }
     <?php endif; ?>

@@ -1,0 +1,144 @@
+-- Database Produksi (Siap Impor phpMyAdmin Hosting Bersama / InfinityFree)
+-- Rumah Gerabah Darno Production — Sentra Gerabah Kasongan
+-- Catatan:
+--   1. Jangan jalankan CREATE DATABASE / USE di shared hosting; pilih dulu database yang dibuat di panel hosting, lalu impor file ini.
+--   2. Berisi struktur 6 tabel, tarif ongkir bawaan, schema_version (agar 0 migrasi saat load), akun admin default, dan 5 produk awal.
+--   3. TIDAK berisi data dummy kas & ulasan agar pembukuan dan testimoni produksi mulai bersih.
+--   4. WAJIB segera ganti sandi akun 'admin' (default: darno2026) lewat menu Pengaturan setelah login pertama.
+
+SET NAMES utf8mb4;
+
+-- 1. Akun Admin (Owner & Keluarga)
+CREATE TABLE IF NOT EXISTS admin (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(50) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  nama_lengkap VARCHAR(100) NOT NULL,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 2. Katalog Produk (Tersedia & Contoh Custom)
+CREATE TABLE IF NOT EXISTS produk (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  nama VARCHAR(120) NOT NULL,
+  kategori ENUM('tersedia', 'custom') NOT NULL DEFAULT 'tersedia',
+  harga INT UNSIGNED NOT NULL DEFAULT 0,
+  satuan VARCHAR(30) NOT NULL DEFAULT 'pcs',
+  stok INT UNSIGNED NOT NULL DEFAULT 10,
+  tinggi_cm VARCHAR(30) DEFAULT NULL,
+  lebar_cm VARCHAR(30) DEFAULT NULL,
+  diameter_cm VARCHAR(30) DEFAULT NULL,
+  deskripsi TEXT NOT NULL,
+  foto VARCHAR(255) DEFAULT NULL,
+  aktif TINYINT(1) NOT NULL DEFAULT 1,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 3. Pesanan Pelanggan (Khusus Wilayah D.I. Yogyakarta)
+CREATE TABLE IF NOT EXISTS pesanan (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  kode_pesanan VARCHAR(30) NOT NULL UNIQUE,
+  produk_id INT DEFAULT NULL,
+  tipe_pesanan ENUM('tersedia', 'custom') NOT NULL DEFAULT 'tersedia',
+  nama_produk VARCHAR(150) NOT NULL,
+  harga_satuan INT UNSIGNED NOT NULL DEFAULT 0,
+  jumlah INT UNSIGNED NOT NULL DEFAULT 1,
+  total_estimasi BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  nama_pelanggan VARCHAR(100) NOT NULL,
+  no_hp VARCHAR(25) NOT NULL,
+  wilayah VARCHAR(60) NOT NULL,
+  alamat TEXT NOT NULL,
+  latitude DECIMAL(10, 7) DEFAULT NULL,
+  longitude DECIMAL(10, 7) DEFAULT NULL,
+  jarak_km DECIMAL(6, 2) DEFAULT NULL,
+  ongkir_estimasi INT UNSIGNED DEFAULT NULL,
+  catatan TEXT DEFAULT NULL,
+  foto_referensi VARCHAR(255) DEFAULT NULL,
+  metode_bayar ENUM('qris', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa',
+  bukti_bayar VARCHAR(255) DEFAULT NULL,
+  estimasi_sampai VARCHAR(120) DEFAULT NULL,
+  status ENUM('baru', 'diproses', 'dikirim', 'selesai', 'dibatalkan') NOT NULL DEFAULT 'baru',
+  sudah_dicatat_kas TINYINT(1) NOT NULL DEFAULT 0,
+  tracking_token VARCHAR(64) DEFAULT NULL UNIQUE,
+  review_token VARCHAR(64) DEFAULT NULL UNIQUE,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_pesanan_status (status),
+  INDEX idx_pesanan_dibuat (dibuat_pada),
+  CONSTRAINT fk_pesanan_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 4. Pembukuan Kas (Pemasukan & Pengeluaran)
+CREATE TABLE IF NOT EXISTS kas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  tanggal DATE NOT NULL,
+  jenis ENUM('masuk', 'keluar') NOT NULL,
+  nominal BIGINT UNSIGNED NOT NULL,
+  keterangan VARCHAR(255) NOT NULL,
+  jumlah_unit INT UNSIGNED NOT NULL DEFAULT 0,
+  pesanan_id INT DEFAULT NULL,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_kas_tanggal (tanggal),
+  INDEX idx_kas_jenis (jenis),
+  CONSTRAINT fk_kas_pesanan FOREIGN KEY (pesanan_id) REFERENCES pesanan(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 5. Ulasan Produk Pelanggan (Terverifikasi dari Pesanan Selesai)
+CREATE TABLE IF NOT EXISTS ulasan (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  pesanan_id INT DEFAULT NULL UNIQUE,
+  produk_id INT DEFAULT NULL,
+  nama_pelanggan VARCHAR(100) NOT NULL,
+  rating TINYINT UNSIGNED NOT NULL,
+  komentar TEXT NOT NULL,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_ulasan_pesanan FOREIGN KEY (pesanan_id) REFERENCES pesanan(id) ON DELETE SET NULL,
+  CONSTRAINT fk_ulasan_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 6. Pengaturan Toko & Penanda Versi Skema
+CREATE TABLE IF NOT EXISTS pengaturan (
+  kunci VARCHAR(50) PRIMARY KEY,
+  nilai VARCHAR(255) NOT NULL,
+  diperbarui_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO pengaturan (kunci, nilai) VALUES
+('ongkir_zona_1', '10000'),
+('ongkir_zona_2', '20000'),
+('ongkir_zona_3', '35000'),
+('ongkir_maks_unit', '5'),
+('schema_version', '2026-12-06-v3');
+
+-- Akun login default -> username: admin | password: darno2026 (SEGERA GANTI setelah login)
+INSERT IGNORE INTO admin (username, password_hash, nama_lengkap) VALUES
+('admin', '$2y$10$LPSBuEM9Dy78ZaU4hDAC..k9GEjNXSkADcx6gplIzOt5USKmJhE5q', 'Pak Darno (Pemilik)');
+
+-- 5 Produk Awal Katalog (dapat diubah/dihapus dari Dashboard Admin)
+INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto)
+SELECT nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto FROM (
+  SELECT 'Vas Bunga Tanah Liat Klasik' AS nama, 'tersedia' AS kategori, 45000 AS harga, 'pcs' AS satuan, 15 AS stok,
+         '30' AS tinggi_cm, '18' AS lebar_cm, '16' AS diameter_cm,
+         'Vas bunga kerajinan tangan asli Kasongan, finishing natural tahan lama untuk ruang tamu.' AS deskripsi,
+         'assets/img/vas-klasik.jpg' AS foto
+  UNION ALL
+  SELECT 'Pot Kecil Minimalis', 'tersedia', 25000, 'pcs', 25,
+         '14', '15', '15',
+         'Pot tanah liat berpori baik untuk tanaman hias meja dan sukulen.',
+         'assets/img/pot-minimalis.jpg'
+  UNION ALL
+  SELECT 'Guci Hias Ukir Kasongan', 'tersedia', 120000, 'pcs', 8,
+         '50', '28', '24',
+         'Guci sudut ruangan dengan motif ukir tangan khas sentra gerabah Kasongan.',
+         'assets/img/guci-ukir.jpg'
+  UNION ALL
+  SELECT 'Tungku Pizza Tanah Liat (Custom)', 'custom', 650000, 'unit', 0,
+         'Custom', 'Custom', 'Custom',
+         'Contoh pesanan custom tungku pizza tanah liat tebal tahan panas untuk kafe maupun rumah tangga. Ukuran bisa disesuaikan.',
+         'assets/img/tungku-pizza.jpg'
+  UNION ALL
+  SELECT 'Tungku BBQ Gerabah (Custom)', 'custom', 280000, 'unit', 0,
+         'Custom', 'Custom', 'Custom',
+         'Contoh pesanan custom panggangan BBQ dari tanah liat pilihan yang menjaga bara tetap stabil. Bentuk & diameter bisa request.',
+         'assets/img/tungku-bbq.jpg'
+) AS tmp
+WHERE NOT EXISTS (SELECT 1 FROM produk LIMIT 1);

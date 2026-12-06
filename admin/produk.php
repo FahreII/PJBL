@@ -6,10 +6,22 @@ require_once __DIR__ . '/../inc/functions.php';
 
 wajib_login();
 $pdo = db();
+pastikan_kolom_ulasan($pdo);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     wajib_csrf();
     $aksi = (string) ($_POST['aksi'] ?? '');
+
+    if ($aksi === 'ubah_stok') {
+        $id = (int) ($_POST['id'] ?? 0);
+        $stokBaru = max(0, (int) ($_POST['stok'] ?? 0));
+        if ($id > 0) {
+            $pdo->prepare("UPDATE produk SET stok = ? WHERE id = ? AND kategori = 'tersedia'")->execute([$stokBaru, $id]);
+            set_flash('success', 'Stok diperbarui', 'Stok produk kini ' . $stokBaru . '.');
+        }
+        header('Location: produk.php');
+        exit;
+    }
 
     if ($aksi === 'simpan_produk') {
         $id = (int) ($_POST['id'] ?? 0);
@@ -17,6 +29,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $kategori = ($_POST['kategori'] ?? 'tersedia') === 'custom' ? 'custom' : 'tersedia';
         $harga = max(0, (int) (preg_replace('/[^0-9]/', '', (string) ($_POST['harga'] ?? '0')) ?? '0'));
         $satuan = trim((string) ($_POST['satuan'] ?? 'pcs')) ?: 'pcs';
+        $stok = $kategori === 'custom' ? 0 : max(0, (int) ($_POST['stok'] ?? 0));
+        $tinggiCm = mb_substr(trim((string) ($_POST['tinggi_cm'] ?? '')), 0, 30);
+        $lebarCm = mb_substr(trim((string) ($_POST['lebar_cm'] ?? '')), 0, 30);
+        $diameterCm = mb_substr(trim((string) ($_POST['diameter_cm'] ?? '')), 0, 30);
         $deskripsi = trim((string) ($_POST['deskripsi'] ?? ''));
         $aktif = isset($_POST['aktif']) ? 1 : 0;
 
@@ -39,8 +55,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fotoLama = $stmtLama->fetchColumn();
             $fotoBaru = $upload['path'] ?: ($fotoLama ?: null);
 
-            $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, deskripsi = ?, foto = ?, aktif = ? WHERE id = ?')
-                ->execute([$nama, $kategori, $harga, $satuan, $deskripsi, $fotoBaru, $aktif, $id]);
+            $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, stok = ?, tinggi_cm = ?, lebar_cm = ?, diameter_cm = ?, deskripsi = ?, foto = ?, aktif = ? WHERE id = ?')
+                ->execute([
+                    $nama, $kategori, $harga, $satuan, $stok,
+                    $tinggiCm !== '' ? $tinggiCm : null,
+                    $lebarCm !== '' ? $lebarCm : null,
+                    $diameterCm !== '' ? $diameterCm : null,
+                    $deskripsi, $fotoBaru, $aktif, $id,
+                ]);
 
             if ($upload['path'] && is_string($fotoLama) && str_starts_with($fotoLama, 'uploads/')) {
                 $pathLama = dirname(__DIR__) . '/' . $fotoLama;
@@ -49,8 +71,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('success', 'Produk diperbarui', $nama . ' berhasil disimpan.');
         } else {
             $fotoDefault = $kategori === 'custom' ? 'assets/img/tungku-pizza.jpg' : 'assets/img/vas-klasik.jpg';
-            $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, deskripsi, foto, aktif) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                ->execute([$nama, $kategori, $harga, $satuan, $deskripsi, $upload['path'] ?: $fotoDefault, $aktif]);
+            $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto, aktif) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                ->execute([
+                    $nama, $kategori, $harga, $satuan, $stok,
+                    $tinggiCm !== '' ? $tinggiCm : null,
+                    $lebarCm !== '' ? $lebarCm : null,
+                    $diameterCm !== '' ? $diameterCm : null,
+                    $deskripsi, $upload['path'] ?: $fotoDefault, $aktif,
+                ]);
             set_flash('success', 'Produk ditambahkan', $nama . ' tampil di katalog.');
         }
 
@@ -106,65 +134,98 @@ $halamanAktif = 'produk';
         <span class="badge bg-slate-200/70 text-slate-700 tabular"><?= count($daftarProduk) ?></span>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5">
-        <div class="relative">
-          <input type="search" id="cariProduk" oninput="filterProduk()" placeholder="Cari produk..." class="ui-input-sm ui-input-search">
+      <div class="w-full sm:w-auto flex flex-wrap items-center gap-2.5">
+        <div class="relative flex-1 sm:flex-none min-w-[160px]">
+          <input type="search" id="cariProduk" oninput="filterProduk()" placeholder="Cari produk..." class="ui-input-sm ui-input-search w-full sm:w-auto">
           <svg class="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         </div>
 
-        <button type="button" onclick="bukaModalProduk()" class="btn btn-brand btn-sm">
+        <button type="button" onclick="bukaModalProduk()" class="btn btn-brand btn-sm shrink-0">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
           <span>Tambah Produk</span>
         </button>
       </div>
     </div>
 
-    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
       <?php foreach ($daftarProduk as $p): ?>
-        <?php $foto = path_foto_aman($p['foto']); ?>
+        <?php
+          $foto = path_foto_aman($p['foto']);
+          $isCustom = $p['kategori'] === 'custom';
+          $stokVal = (int) ($p['stok'] ?? 0);
+        ?>
         <article class="card-prod ui-card ui-card-hover overflow-hidden flex flex-col"
                  data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['kategori'])) ?>">
-          <div class="photo-frame aspect-[4/3] relative">
+          <div class="photo-frame aspect-square relative">
             <img src="../<?= e($foto) ?>" alt="<?= e($p['nama']) ?>" class="w-full h-full object-cover">
-            <div class="absolute top-3 left-3 flex gap-1.5">
-              <span class="badge bg-white/95 text-slate-800 shadow-xs">
-                <?= $p['kategori'] === 'custom' ? 'Custom' : 'Tersedia' ?>
-              </span>
-              <?php if ((int) $p['aktif'] === 0): ?>
-                <span class="badge bg-rose-600 text-white">Nonaktif</span>
+            <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
+              <div class="flex gap-1">
+                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-white/95 text-slate-800 shadow-xs">
+                  <?= $isCustom ? 'Custom' : 'Tersedia' ?>
+                </span>
+                <?php if ((int) $p['aktif'] === 0): ?>
+                  <span class="badge px-1.5 py-0.5 text-[10px] bg-rose-600 text-white">Off</span>
+                <?php endif; ?>
+              </div>
+
+              <?php if ($isCustom): ?>
+                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-slate-900/85 text-white shadow-xs">Custom</span>
+              <?php elseif ($stokVal <= 0): ?>
+                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-rose-600 text-white shadow-xs">Habis</span>
+              <?php elseif ($stokVal <= 5): ?>
+                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-amber-500 text-white shadow-xs tabular">Sisa <?= $stokVal ?></span>
+              <?php else: ?>
+                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-emerald-600/95 text-white shadow-xs tabular">Stok <?= $stokVal ?></span>
               <?php endif; ?>
             </div>
           </div>
 
-          <div class="p-4 flex flex-col flex-1 gap-2">
-            <h2 class="font-bold text-slate-900 text-base leading-snug"><?= e($p['nama']) ?></h2>
-            <p class="text-xs text-slate-500 line-clamp-2 flex-1"><?= e($p['deskripsi']) ?></p>
+          <div class="p-2.5 sm:p-4 flex flex-col flex-1 gap-1.5 sm:gap-2">
+            <h2 class="font-bold text-slate-900 text-xs sm:text-sm leading-snug line-clamp-2"><?= e($p['nama']) ?></h2>
+            <?php $dimensiTeks = format_dimensi_produk($p); ?>
+            <?php if ($dimensiTeks !== ''): ?>
+              <p class="text-[10px] sm:text-[11px] font-semibold text-slate-600 bg-slate-100 rounded-md px-2 py-0.5 truncate max-w-full tabular" title="<?= e($dimensiTeks) ?>">
+                <?= e($dimensiTeks) ?>
+              </p>
+            <?php endif; ?>
+            <p class="hidden sm:block text-xs text-slate-500 line-clamp-2 flex-1"><?= e($p['deskripsi']) ?></p>
 
-            <div class="pt-3 mt-1 border-t border-slate-100 flex items-center justify-between gap-2">
-              <p class="tabular font-bold text-[#C2410C] text-sm">
+            <div class="pt-2 sm:pt-3 mt-auto border-t border-slate-100 space-y-2">
+              <p class="tabular font-bold text-[#C2410C] text-xs sm:text-sm truncate">
                 <?= (int) $p['harga'] > 0 ? rupiah($p['harga']) . ' / ' . e($p['satuan']) : 'Harga sesuai desain' ?>
               </p>
 
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1">
+                <?php if (!$isCustom): ?>
+                  <button type="button"
+                          onclick='aturStokCepat(<?= (int) $p["id"] ?>, <?= $stokVal ?>, <?= json_encode($p["nama"], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
+                          class="btn btn-neutral btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
+                    Stok
+                  </button>
+                <?php endif; ?>
                 <button type="button"
                         onclick='bukaModalProduk(<?= json_encode([
-                            "id"        => (int) $p["id"],
-                            "nama"      => $p["nama"],
-                            "kategori"  => $p["kategori"],
-                            "harga"     => (int) $p["harga"],
-                            "satuan"    => $p["satuan"],
-                            "deskripsi" => $p["deskripsi"],
-                            "foto"      => "../" . $foto,
-                            "aktif"     => (int) $p["aktif"],
+                            "id"          => (int) $p["id"],
+                            "nama"        => $p["nama"],
+                            "kategori"    => $p["kategori"],
+                            "harga"       => (int) $p["harga"],
+                            "satuan"      => $p["satuan"],
+                            "stok"        => $stokVal,
+                            "tinggi_cm"   => (string) ($p["tinggi_cm"] ?? ""),
+                            "lebar_cm"    => (string) ($p["lebar_cm"] ?? ""),
+                            "diameter_cm" => (string) ($p["diameter_cm"] ?? ""),
+                            "deskripsi"   => $p["deskripsi"],
+                            "foto"        => "../" . $foto,
+                            "aktif"       => (int) $p["aktif"],
                         ], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
-                        class="btn btn-outline btn-sm">
+                        class="btn btn-outline btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
                   Edit
                 </button>
                 <form method="POST" action="produk.php" class="form-hapus-produk inline">
                   <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
                   <input type="hidden" name="aksi" value="hapus_produk">
                   <input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
-                  <button type="submit" class="btn btn-sm text-rose-600 hover:bg-rose-50">Hapus</button>
+                  <button type="submit" class="btn btn-sm px-2 py-1 text-[11px] sm:text-xs text-rose-600 hover:bg-rose-50">Hapus</button>
                 </form>
               </div>
             </div>
@@ -176,7 +237,7 @@ $halamanAktif = 'produk';
 
   <!-- Modal Tambah / Edit Produk dengan Live Image Preview -->
   <div id="modalProduk" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="judulModalProduk">
-    <div class="modal-panel p-6">
+    <div class="modal-panel p-4 sm:p-6">
       <div class="flex items-center justify-between gap-3 mb-5">
         <h2 id="judulModalProduk" class="text-lg font-bold text-slate-900">Tambah Produk</h2>
         <button type="button" onclick="tutupModalProduk()" aria-label="Tutup"
@@ -199,7 +260,7 @@ $halamanAktif = 'produk';
           <div class="grid grid-cols-2 gap-3">
             <div class="field-group">
               <label for="p_kategori" class="field-label">Kategori</label>
-              <select id="p_kategori" name="kategori" class="ui-input">
+              <select id="p_kategori" name="kategori" onchange="aturInputStok()" class="ui-input">
                 <option value="tersedia">Tersedia</option>
                 <option value="custom">Custom</option>
               </select>
@@ -210,10 +271,31 @@ $halamanAktif = 'produk';
             </div>
           </div>
 
-          <div class="field-group">
-            <label for="p_harga" class="field-label">Harga (Rp) — isi 0 jika harga custom sesuai desain</label>
-            <input type="text" id="p_harga" name="harga" inputmode="numeric" placeholder="45.000"
-                   oninput="maskRibuan(this)" class="ui-input tabular font-semibold">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="field-group">
+              <label for="p_harga" class="field-label">Harga (Rp) <span class="font-normal text-slate-400">(0 = custom)</span></label>
+              <input type="text" id="p_harga" name="harga" inputmode="numeric" placeholder="45.000"
+                     oninput="maskRibuan(this)" class="ui-input tabular font-semibold">
+            </div>
+            <div id="bungkusStokModal" class="field-group">
+              <label for="p_stok" class="field-label">Stok Tersedia</label>
+              <input type="number" id="p_stok" name="stok" min="0" max="10000" value="10" class="ui-input tabular font-semibold">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2.5">
+            <div class="field-group">
+              <label for="p_tinggi" class="field-label">Tinggi (cm)</label>
+              <input type="text" id="p_tinggi" name="tinggi_cm" maxlength="30" placeholder="30" class="ui-input tabular">
+            </div>
+            <div class="field-group">
+              <label for="p_lebar" class="field-label">Lebar (cm)</label>
+              <input type="text" id="p_lebar" name="lebar_cm" maxlength="30" placeholder="18" class="ui-input tabular">
+            </div>
+            <div class="field-group">
+              <label for="p_diameter" class="field-label">Diameter (cm)</label>
+              <input type="text" id="p_diameter" name="diameter_cm" maxlength="30" placeholder="16" class="ui-input tabular">
+            </div>
           </div>
 
           <div class="field-group">
@@ -245,7 +327,50 @@ $halamanAktif = 'produk';
     </div>
   </div>
 
+  <form id="formStokCepat" method="POST" action="produk.php" class="hidden">
+    <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+    <input type="hidden" name="aksi" value="ubah_stok">
+    <input type="hidden" name="id" id="stokProdukId">
+    <input type="hidden" name="stok" id="stokProdukNilai">
+  </form>
+
   <script>
+    function aturInputStok() {
+      const isCustom = document.getElementById('p_kategori').value === 'custom';
+      document.getElementById('bungkusStokModal').classList.toggle('hidden', isCustom);
+    }
+
+    function aturStokCepat(id, stokSekarang, nama) {
+      if (typeof Swal === 'undefined') {
+        const val = prompt('Atur stok untuk ' + nama + ':', String(stokSekarang));
+        if (val !== null && val !== '' && Number(val) >= 0) {
+          document.getElementById('stokProdukId').value = String(id);
+          document.getElementById('stokProdukNilai').value = String(Math.floor(Number(val)));
+          document.getElementById('formStokCepat').submit();
+        }
+        return;
+      }
+      Swal.fire({
+        title: 'Atur Stok Produk',
+        text: nama,
+        input: 'number',
+        inputValue: stokSekarang,
+        inputAttributes: { min: 0, max: 10000, step: 1 },
+        showCancelButton: true,
+        confirmButtonText: 'Simpan Stok',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#C2410C',
+        cancelButtonColor: '#64748B',
+        inputValidator: (v) => (v === '' || Number(v) < 0) ? 'Stok tidak boleh negatif' : null
+      }).then((res) => {
+        if (res.isConfirmed) {
+          document.getElementById('stokProdukId').value = String(id);
+          document.getElementById('stokProdukNilai').value = String(Math.floor(Number(res.value)));
+          document.getElementById('formStokCepat').submit();
+        }
+      });
+    }
+
     function maskRibuan(input) {
       const digits = input.value.replace(/\D/g, '');
       input.value = digits ? Number(digits).toLocaleString('id-ID') : '';
@@ -272,11 +397,16 @@ $halamanAktif = 'produk';
       document.getElementById('p_nama').value = isEdit ? p.nama : '';
       document.getElementById('p_kategori').value = isEdit ? p.kategori : 'tersedia';
       document.getElementById('p_satuan').value = isEdit ? p.satuan : 'pcs';
+      document.getElementById('p_stok').value = isEdit ? String(p.stok ?? 0) : '10';
       document.getElementById('p_harga').value = isEdit && p.harga > 0 ? Number(p.harga).toLocaleString('id-ID') : '';
+      document.getElementById('p_tinggi').value = isEdit ? (p.tinggi_cm || '') : '';
+      document.getElementById('p_lebar').value = isEdit ? (p.lebar_cm || '') : '';
+      document.getElementById('p_diameter').value = isEdit ? (p.diameter_cm || '') : '';
       document.getElementById('p_deskripsi').value = isEdit ? p.deskripsi : '';
       document.getElementById('p_aktif').checked = !isEdit || p.aktif === 1;
       document.getElementById('p_preview').src = isEdit ? p.foto : '../assets/img/vas-klasik.jpg';
       document.getElementById('p_foto').value = '';
+      aturInputStok();
 
       document.getElementById('modalProduk').classList.remove('hidden');
       document.body.style.overflow = 'hidden';

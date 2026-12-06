@@ -1,0 +1,9 @@
+# Abaikan file unggahan lokal & cache rate limit agar tidak ikut ter-push ke GitHub
+uploads/*
+!uploads/.htaccess
+uploads/.ratelimit/
+
+# Metadata sinkronisasi FTP & file sistem
+.ftp-deploy-sync-state.json
+.DS_Store
+Thumbs.db

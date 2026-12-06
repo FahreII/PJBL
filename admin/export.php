@@ -39,17 +39,22 @@ if ($format === 'csv') {
     fputcsv($out, ['Periode', $labelPeriode], ';');
     fputcsv($out, ['Dicetak Pada', date('d/m/Y H:i') . ' WIB'], ';');
     fputcsv($out, [], ';');
-    fputcsv($out, ['No', 'Tanggal', 'Jenis', 'Keterangan', 'Unit Terjual', 'Pemasukan (Rp)', 'Pengeluaran (Rp)'], ';');
+    fputcsv($out, ['No', 'Tanggal', 'Jenis', 'Sumber', 'Keterangan', 'Unit Terjual', 'Pemasukan (Rp)', 'Pengeluaran (Rp)'], ';');
 
     foreach ($rows as $i => $r) {
         $ket = (string) $r['keterangan'];
-        if ($ket !== '' && in_array($ket[0], ['=', '+', '-', '@'], true)) {
+        if ($ket !== '' && in_array($ket[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
             $ket = "'" . $ket;
+        }
+        $sumberCsv = sumber_kas_label($r);
+        if ($sumberCsv !== '' && in_array($sumberCsv[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            $sumberCsv = "'" . $sumberCsv;
         }
         fputcsv($out, [
             $i + 1,
             date('d/m/Y', strtotime($r['tanggal'])),
             $r['jenis'] === 'masuk' ? 'Pemasukan' : 'Pengeluaran',
+            $sumberCsv,
             $ket,
             (int) $r['jumlah_unit'],
             $r['jenis'] === 'masuk' ? (int) $r['nominal'] : 0,
@@ -58,8 +63,10 @@ if ($format === 'csv') {
     }
 
     fputcsv($out, [], ';');
-    fputcsv($out, ['', '', '', 'TOTAL', $ringkasan['unit_kas'], $ringkasan['pemasukan'], $ringkasan['pengeluaran']], ';');
-    fputcsv($out, ['', '', '', 'SALDO BERSIH', '', $ringkasan['saldo'], ''], ';');
+    fputcsv($out, ['', '', '', '', 'TOTAL', $ringkasan['unit_kas'], $ringkasan['pemasukan'], $ringkasan['pengeluaran']], ';');
+    fputcsv($out, ['', '', '', '', 'Pemasukan dari Web', '', $ringkasan['pemasukan_web'], ''], ';');
+    fputcsv($out, ['', '', '', '', 'Pemasukan Offline / Manual', '', $ringkasan['pemasukan_offline'], ''], ';');
+    fputcsv($out, ['', '', '', '', 'SALDO BERSIH', '', $ringkasan['saldo'], ''], ';');
     fclose($out);
     exit;
 }
@@ -109,10 +116,11 @@ if ($format === 'csv') {
     </div>
   </header>
 
-  <section class="grid grid-cols-4 gap-3 mb-6 text-sm">
+  <section class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6 text-sm">
     <div class="border border-stone-300 rounded-lg p-3">
       <p class="text-xs text-stone-500">Total Pemasukan</p>
       <p class="font-bold text-emerald-700"><?= rupiah($ringkasan['pemasukan']) ?></p>
+      <p class="text-[11px] text-stone-500 mt-1">Web <?= rupiah($ringkasan['pemasukan_web']) ?> &middot; Offline <?= rupiah($ringkasan['pemasukan_offline']) ?></p>
     </div>
     <div class="border border-stone-300 rounded-lg p-3">
       <p class="text-xs text-stone-500">Total Pengeluaran</p>
@@ -133,6 +141,7 @@ if ($format === 'csv') {
       <tr>
         <th class="border border-stone-300 px-2.5 py-2 text-center">No</th>
         <th class="border border-stone-300 px-2.5 py-2 text-left">Tanggal</th>
+        <th class="border border-stone-300 px-2.5 py-2 text-left">Sumber</th>
         <th class="border border-stone-300 px-2.5 py-2 text-left">Keterangan</th>
         <th class="border border-stone-300 px-2.5 py-2 text-right">Unit</th>
         <th class="border border-stone-300 px-2.5 py-2 text-right">Pemasukan</th>
@@ -142,7 +151,7 @@ if ($format === 'csv') {
     <tbody>
       <?php if (empty($rows)): ?>
         <tr>
-          <td colspan="6" class="border border-stone-300 px-3 py-6 text-center text-stone-500">
+          <td colspan="7" class="border border-stone-300 px-3 py-6 text-center text-stone-500">
             Tidak ada transaksi pada periode ini.
           </td>
         </tr>
@@ -151,6 +160,7 @@ if ($format === 'csv') {
           <tr>
             <td class="border border-stone-300 px-2.5 py-1.5 text-center"><?= $i + 1 ?></td>
             <td class="border border-stone-300 px-2.5 py-1.5 whitespace-nowrap"><?= date('d/m/Y', strtotime($r['tanggal'])) ?></td>
+            <td class="border border-stone-300 px-2.5 py-1.5 whitespace-nowrap"><?= e(sumber_kas_label($r)) ?></td>
             <td class="border border-stone-300 px-2.5 py-1.5"><?= e($r['keterangan']) ?></td>
             <td class="border border-stone-300 px-2.5 py-1.5 text-right"><?= (int) $r['jumlah_unit'] > 0 ? (int) $r['jumlah_unit'] : '-' ?></td>
             <td class="border border-stone-300 px-2.5 py-1.5 text-right"><?= $r['jenis'] === 'masuk' ? rupiah($r['nominal']) : '-' ?></td>
@@ -161,7 +171,7 @@ if ($format === 'csv') {
     </tbody>
     <tfoot class="font-bold bg-stone-50">
       <tr>
-        <td colspan="3" class="border border-stone-300 px-2.5 py-2 text-right">TOTAL</td>
+        <td colspan="4" class="border border-stone-300 px-2.5 py-2 text-right">TOTAL</td>
         <td class="border border-stone-300 px-2.5 py-2 text-right"><?= (int) $ringkasan['unit_kas'] ?></td>
         <td class="border border-stone-300 px-2.5 py-2 text-right"><?= rupiah($ringkasan['pemasukan']) ?></td>
         <td class="border border-stone-300 px-2.5 py-2 text-right"><?= rupiah($ringkasan['pengeluaran']) ?></td>

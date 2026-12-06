@@ -3,12 +3,45 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../config.php';
 
+function kirim_header_keamanan(bool $noindex = false): void
+{
+    if (PHP_SAPI === 'cli' || headers_sent()) {
+        return;
+    }
+    header('X-Frame-Options: SAMEORIGIN');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Permissions-Policy: camera=(), microphone=()');
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://unpkg.com; connect-src 'self' https://nominatim.openstreetmap.org https://cdn.jsdelivr.net https://unpkg.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
+    if ($noindex) {
+        header('X-Robots-Tag: noindex, nofollow');
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    }
+}
+
+function permintaan_https(): bool
+{
+    if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') {
+        return true;
+    }
+    if ((int) ($_SERVER['SERVER_PORT'] ?? 80) === 443) {
+        return true;
+    }
+    $proto = strtolower(trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
+    return $proto === 'https';
+}
+
 function mulai_sesi(): void
 {
+    kirim_header_keamanan(false);
     if (session_status() === PHP_SESSION_NONE) {
+        $isHttps = permintaan_https();
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
         session_set_cookie_params([
             'lifetime' => 0,
             'path'     => '/',
+            'secure'   => $isHttps,
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
@@ -63,9 +96,75 @@ function admin_sedang_login(): bool
  */
 function wajib_login(string $redirect = '../login.php'): void
 {
+    kirim_header_keamanan(true);
     if (!admin_sedang_login()) {
         header('Location: ' . $redirect);
         exit;
+    }
+}
+
+/**
+ * Pembatas percobaan berbasis IP untuk mencegah brute-force login dan spam pesanan/stok.
+ */
+function _path_rate_limit(string $aksi): string
+{
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? 'cli');
+    $baseTmp = rtrim(sys_get_temp_dir(), '/\\');
+    $dir = $baseTmp . DIRECTORY_SEPARATOR . 'gerabah_rl';
+    if (@is_dir($dir) && @is_writable($dir)) {
+        return $dir . DIRECTORY_SEPARATOR . hash('sha256', $aksi . '|' . $ip) . '.json';
+    }
+    if (@is_writable($baseTmp) && @mkdir($dir, 0700, true)) {
+        return $dir . DIRECTORY_SEPARATOR . hash('sha256', $aksi . '|' . $ip) . '.json';
+    }
+    // Fallback aman untuk shared hosting dengan pembatasan open_basedir pada /tmp (diblokir web oleh uploads/.htaccess)
+    $fallbackDir = UPLOAD_DIR . DIRECTORY_SEPARATOR . '.ratelimit';
+    if (!@is_dir($fallbackDir)) {
+        @mkdir($fallbackDir, 0700, true);
+    }
+    return $fallbackDir . DIRECTORY_SEPARATOR . hash('sha256', $aksi . '|' . $ip) . '.json';
+}
+
+function cek_rate_limit(string $aksi, int $maks, int $jendelaDetik): array
+{
+    $file = _path_rate_limit($aksi);
+    $now = time();
+    $hits = [];
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($decoded)) {
+            $hits = array_values(array_filter($decoded, fn($ts) => is_int($ts) && ($now - $ts) < $jendelaDetik));
+        }
+    }
+    if (count($hits) >= $maks) {
+        $sisa = max(1, $jendelaDetik - ($now - (int) min($hits)));
+        return ['diizinkan' => false, 'sisa_detik' => $sisa];
+    }
+    return ['diizinkan' => true, 'sisa_detik' => 0];
+}
+
+function catat_rate_limit(string $aksi, int $jendelaDetik): void
+{
+    $file = _path_rate_limit($aksi);
+    $now = time();
+    $hits = [];
+    if (is_file($file)) {
+        $raw = @file_get_contents($file);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($decoded)) {
+            $hits = array_values(array_filter($decoded, fn($ts) => is_int($ts) && ($now - $ts) < $jendelaDetik));
+        }
+    }
+    $hits[] = $now;
+    @file_put_contents($file, json_encode($hits), LOCK_EX);
+}
+
+function reset_rate_limit(string $aksi): void
+{
+    $file = _path_rate_limit($aksi);
+    if (is_file($file)) {
+        @unlink($file);
     }
 }
 
@@ -95,6 +194,105 @@ function wilayah_diy_sah(string $wilayah): bool
     return in_array($wilayah, WILAYAH_DIY, true);
 }
 
+/**
+ * Menghitung jarak garis lurus (km) antara dua titik koordinat dengan rumus Haversine.
+ */
+function hitung_jarak_km(float $lat1, float $lng1, float $lat2, float $lng2): float
+{
+    $r = 6371.0;
+    $dLat = deg2rad($lat2 - $lat1);
+    $dLng = deg2rad($lng2 - $lng1);
+    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
+    return round(2 * $r * asin(min(1.0, sqrt($a))), 2);
+}
+
+/**
+ * Mengambil konfigurasi tarif estimasi ongkir dari database (atau fallback default config.php).
+ */
+function ambil_tarif_ongkir(?PDO $pdo = null): array
+{
+    $zona = ONGKIR_ZONA_DIY;
+    $maksUnit = ONGKIR_MAKS_UNIT_RINGAN;
+
+    if ($pdo instanceof PDO) {
+        try {
+            $rows = $pdo->query("SELECT kunci, nilai FROM pengaturan WHERE kunci IN ('ongkir_zona_1', 'ongkir_zona_2', 'ongkir_zona_3', 'ongkir_maks_unit')")->fetchAll(PDO::FETCH_KEY_PAIR);
+            if (isset($rows['ongkir_zona_1']) && is_numeric($rows['ongkir_zona_1'])) {
+                $zona[0]['tarif'] = max(0, (int) $rows['ongkir_zona_1']);
+            }
+            if (isset($rows['ongkir_zona_2']) && is_numeric($rows['ongkir_zona_2'])) {
+                $zona[1]['tarif'] = max(0, (int) $rows['ongkir_zona_2']);
+            }
+            if (isset($rows['ongkir_zona_3']) && is_numeric($rows['ongkir_zona_3'])) {
+                $zona[2]['tarif'] = max(0, (int) $rows['ongkir_zona_3']);
+            }
+            if (isset($rows['ongkir_maks_unit']) && is_numeric($rows['ongkir_maks_unit'])) {
+                $maksUnit = max(1, min(100, (int) $rows['ongkir_maks_unit']));
+            }
+        } catch (Throwable $e) {
+            // Fallback aman ke nilai default config.php bila tabel pengaturan belum tersedia
+        }
+    }
+
+    return [
+        'maks_unit' => $maksUnit,
+        'zona'      => $zona,
+    ];
+}
+
+/**
+ * Menghitung estimasi ongkir zona radius (khusus produk tersedia muatan kecil <= maks_unit).
+ * Pesanan custom, jumlah banyak, atau jarak > 30 km selalu diarahkan ke konfirmasi WA.
+ */
+function hitung_estimasi_ongkir(?float $jarakKm, string $tipePesanan, int $jumlah, ?array $tarifCfg = null): array
+{
+    $maksUnit = (int) ($tarifCfg['maks_unit'] ?? ONGKIR_MAKS_UNIT_RINGAN);
+    $zonaList = $tarifCfg['zona'] ?? ONGKIR_ZONA_DIY;
+
+    if ($tipePesanan === 'custom' || $jumlah > $maksUnit) {
+        return [
+            'ongkir' => null,
+            'mode'   => 'wa_volume',
+            'zona'   => null,
+            'label'  => 'Dihitung via WA sesuai volume/armada',
+        ];
+    }
+    if ($jarakKm === null) {
+        return [
+            'ongkir' => null,
+            'mode'   => 'belum_pin',
+            'zona'   => null,
+            'label'  => 'Tandai lokasi di peta untuk estimasi ongkir',
+        ];
+    }
+    if ($jarakKm > RADIUS_MAKS_KM) {
+        return [
+            'ongkir' => null,
+            'mode'   => 'luar_radius',
+            'zona'   => null,
+            'label'  => 'Di luar jangkauan pengiriman DIY',
+        ];
+    }
+    foreach ($zonaList as $z) {
+        if ($jarakKm <= (float) $z['maks_km']) {
+            $tarif = max(0, (int) $z['tarif']);
+            $teksTarif = $tarif === 0 ? 'Gratis Ongkir' : rupiah($tarif);
+            return [
+                'ongkir' => $tarif,
+                'mode'   => 'zona',
+                'zona'   => (string) $z['label'],
+                'label'  => $teksTarif . ' (' . $z['label'] . ' · final via WA)',
+            ];
+        }
+    }
+    return [
+        'ongkir' => null,
+        'mode'   => 'wa_jauh',
+        'zona'   => '> 30 km',
+        'label'  => 'Konfirmasi via WA (>30 km)',
+    ];
+}
+
 function normalisasi_no_hp(string $hp): string
 {
     $digits = preg_replace('/[^0-9]/', '', $hp) ?? '';
@@ -121,18 +319,70 @@ function buat_link_wa_pesanan(array $pesanan): string
     if (!empty($pesanan['catatan'])) {
         $baris[] = 'Catatan/Detail Custom: ' . $pesanan['catatan'];
     }
+    if (!empty($pesanan['foto_referensi'])) {
+        $baris[] = 'Foto Desain Custom: Sudah diunggah di website (cek menu Pesanan di Panel Owner).';
+    }
+    if (isset($pesanan['latitude'], $pesanan['longitude']) && $pesanan['latitude'] !== null && $pesanan['longitude'] !== null) {
+        $jarakTeks = isset($pesanan['jarak_km']) ? ' (~' . number_format((float) $pesanan['jarak_km'], 1, ',', '.') . ' km)' : '';
+        $baris[] = 'Titik Lokasi Maps' . $jarakTeks . ': https://www.google.com/maps?q=' . $pesanan['latitude'] . ',' . $pesanan['longitude'];
+    }
     if (!empty($pesanan['total_estimasi']) && (int) $pesanan['total_estimasi'] > 0) {
-        $baris[] = 'Estimasi Total: ' . rupiah((int) $pesanan['total_estimasi']);
+        $baris[] = 'Estimasi Total Barang: ' . rupiah((int) $pesanan['total_estimasi']);
+    }
+    if (isset($pesanan['ongkir_estimasi']) && $pesanan['ongkir_estimasi'] !== null) {
+        $baris[] = 'Estimasi Ongkir: ' . rupiah((int) $pesanan['ongkir_estimasi']) . ' (estimasi zona radius, final dikonfirmasi via WA)';
+    } elseif (($pesanan['tipe_pesanan'] ?? 'tersedia') === 'custom' || (int) ($pesanan['jumlah'] ?? 1) > ONGKIR_MAKS_UNIT_RINGAN) {
+        $baris[] = 'Ongkir: Dihitung via WA sesuai volume/armada';
+    } else {
+        $baris[] = 'Ongkir: Konfirmasi via WA';
+    }
+    $metode = ($pesanan['metode_bayar'] ?? 'konfirmasi_wa') === 'qris' ? 'QRIS Resmi (RUMAH GERABAH DARNO PRODU)' : 'Bayar setelah Konfirmasi WA';
+    $baris[] = 'Metode Pembayaran: ' . $metode;
+    if (!empty($pesanan['bukti_bayar'])) {
+        $baris[] = 'Bukti Transfer QRIS: Sudah diunggah di website (cek menu Pesanan di Panel Owner).';
     }
     $baris[] = '';
-    $baris[] = 'Mohon info ketersediaan dan total ongkirnya. Terima kasih.';
+    $baris[] = 'Mohon konfirmasi ketersediaan dan total ongkirnya. Terima kasih.';
 
     return 'https://wa.me/' . UMKM_WHATSAPP . '?text=' . rawurlencode(implode("\n", $baris));
+}
+
+function format_dimensi_produk(array $p): string
+{
+    $bagian = [];
+    $kolom = [
+        'tinggi_cm'   => 'T',
+        'lebar_cm'    => 'L',
+        'diameter_cm' => 'Ø',
+    ];
+    foreach ($kolom as $key => $label) {
+        $val = trim((string) ($p[$key] ?? ''));
+        if ($val === '') {
+            continue;
+        }
+        $sudahSatuan = preg_match('/(cm|mm|m|custom|request)/i', $val) === 1;
+        $bagian[] = $label . ' ' . $val . ($sudahSatuan ? '' : ' cm');
+    }
+    return implode(' · ', $bagian);
+}
+
+function sumber_kas_kode(array $row): string
+{
+    return !empty($row['pesanan_id']) ? 'web' : 'offline';
+}
+
+function sumber_kas_label(array $row): string
+{
+    return !empty($row['pesanan_id']) ? 'Pesanan Web' : 'Offline / Manual';
 }
 
 function hitung_ringkasan_kas(array $transaksi): array
 {
     $masuk = 0;
+    $masukWeb = 0;
+    $masukOffline = 0;
+    $jumlahWeb = 0;
+    $jumlahOffline = 0;
     $keluar = 0;
     $unit = 0;
     foreach ($transaksi as $row) {
@@ -140,15 +390,26 @@ function hitung_ringkasan_kas(array $transaksi): array
         if (($row['jenis'] ?? '') === 'masuk') {
             $masuk += $nominal;
             $unit += (int) ($row['jumlah_unit'] ?? 0);
+            if (!empty($row['pesanan_id'])) {
+                $masukWeb += $nominal;
+                $jumlahWeb++;
+            } else {
+                $masukOffline += $nominal;
+                $jumlahOffline++;
+            }
         } elseif (($row['jenis'] ?? '') === 'keluar') {
             $keluar += $nominal;
         }
     }
     return [
-        'pemasukan'   => $masuk,
-        'pengeluaran' => $keluar,
-        'saldo'       => $masuk - $keluar,
-        'unit_kas'    => $unit,
+        'pemasukan'         => $masuk,
+        'pemasukan_web'     => $masukWeb,
+        'pemasukan_offline' => $masukOffline,
+        'jumlah_web'        => $jumlahWeb,
+        'jumlah_offline'    => $jumlahOffline,
+        'pengeluaran'       => $keluar,
+        'saldo'             => $masuk - $keluar,
+        'unit_kas'          => $unit,
     ];
 }
 
@@ -163,6 +424,11 @@ function validasi_input_pesanan(array $data): array
     $wilayah = trim((string) ($data['wilayah'] ?? ''));
     $alamat = trim((string) ($data['alamat'] ?? ''));
     $catatan = trim((string) ($data['catatan'] ?? ''));
+    $latRaw = trim((string) ($data['latitude'] ?? ''));
+    $lngRaw = trim((string) ($data['longitude'] ?? ''));
+    $lat = ($latRaw !== '' && is_numeric($latRaw)) ? (float) $latRaw : null;
+    $lng = ($lngRaw !== '' && is_numeric($lngRaw)) ? (float) $lngRaw : null;
+    $jarakKm = null;
 
     if ($nama === '' || mb_strlen($nama) < 2) {
         $errors[] = 'Nama pemesan wajib diisi minimal 2 huruf.';
@@ -178,7 +444,22 @@ function validasi_input_pesanan(array $data): array
         $errors[] = 'Jumlah pesanan harus antara 1 sampai 1000 unit.';
     }
     if (!wilayah_diy_sah($wilayah)) {
-        $errors[] = 'Pengiriman hanya melayani wilayah D.I. Yogyakarta karena gerabah mudah pecah.';
+        $errors[] = 'Form web khusus area D.I. Yogyakarta. Untuk pengiriman ke seluruh kota lain di Indonesia, silakan pesan khusus via WhatsApp.';
+    }
+    if ($lat !== null && $lng !== null) {
+        if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
+            $errors[] = 'Titik koordinat lokasi tidak valid.';
+        } else {
+            $jarakKm = hitung_jarak_km(UMKM_LAT, UMKM_LNG, $lat, $lng);
+            if ($jarakKm > RADIUS_MAKS_KM) {
+                $errors[] = sprintf(
+                    'Lokasi yang ditandai berjarak %.1f km dari %s (melebihi radius %.0f km area DIY). Untuk luar DIY, silakan pesan khusus lewat WhatsApp.',
+                    $jarakKm,
+                    UMKM_NAMA,
+                    RADIUS_MAKS_KM
+                );
+            }
+        }
     }
     if ($alamat === '' || mb_strlen($alamat) < 8) {
         $errors[] = 'Alamat pengiriman lengkap wajib diisi.';
@@ -198,6 +479,9 @@ function validasi_input_pesanan(array $data): array
             'jumlah'         => $jumlah,
             'wilayah'        => $wilayah,
             'alamat'         => $alamat,
+            'latitude'       => $lat,
+            'longitude'      => $lng,
+            'jarak_km'       => $jarakKm,
             'catatan'        => $catatan,
         ],
     ];
@@ -240,10 +524,10 @@ function validasi_input_kas(array $data): array
 }
 
 /**
- * Mengunggah foto produk secara aman (validasi MIME asli & ukuran).
+ * Mengunggah foto produk atau referensi custom secara aman (validasi MIME asli & ukuran).
  * Mengembalikan ['ok' => bool, 'path' => ?string, 'error' => ?string]
  */
-function simpan_foto_upload(array $file): array
+function simpan_foto_upload(array $file, string $prefix = 'produk'): array
 {
     if (($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
         return ['ok' => true, 'path' => null, 'error' => null];
@@ -271,13 +555,45 @@ function simpan_foto_upload(array $file): array
         return ['ok' => false, 'path' => null, 'error' => 'Format foto harus JPG, PNG, atau WebP.'];
     }
 
+    // Verifikasi dimensi gambar asli untuk mencegah file palsu/polyglot & decompression bomb
+    $infoImg = @getimagesize($tmp);
+    if ($infoImg === false || ($infoImg[0] ?? 0) < 1 || ($infoImg[1] ?? 0) < 1 || ($infoImg[0] ?? 0) > 6000 || ($infoImg[1] ?? 0) > 6000) {
+        return ['ok' => false, 'path' => null, 'error' => 'File bukan gambar yang valid atau dimensi terlalu besar (maks 6000x6000 px).'];
+    }
+
     if (!is_dir(UPLOAD_DIR) && !mkdir(UPLOAD_DIR, 0755, true)) {
         return ['ok' => false, 'path' => null, 'error' => 'Folder penyimpanan foto gagal dibuat.'];
     }
 
-    $namaFile = 'produk_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $allowed[$mime];
+    $safePrefix = preg_replace('/[^a-z0-9_-]/i', '', $prefix) ?: 'produk';
+    $namaFile = $safePrefix . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $allowed[$mime];
     $tujuan = UPLOAD_DIR . '/' . $namaFile;
-    if (!move_uploaded_file($tmp, $tujuan)) {
+
+    // Re-encode via GD untuk membuang metadata EXIF/GPS sensitif & menetralisir payload polyglot
+    $berhasilSimpan = false;
+    if (extension_loaded('gd')) {
+        $img = match ($mime) {
+            'image/jpeg' => @imagecreatefromjpeg($tmp),
+            'image/png'  => @imagecreatefrompng($tmp),
+            'image/webp' => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($tmp) : false,
+            default      => false,
+        };
+        if ($img !== false) {
+            if ($mime === 'image/png' || $mime === 'image/webp') {
+                imagealphablending($img, false);
+                imagesavealpha($img, true);
+            }
+            $berhasilSimpan = match ($mime) {
+                'image/jpeg' => imagejpeg($img, $tujuan, 88),
+                'image/png'  => imagepng($img, $tujuan, 6),
+                'image/webp' => function_exists('imagewebp') ? imagewebp($img, $tujuan, 86) : false,
+                default      => false,
+            };
+            imagedestroy($img);
+        }
+    }
+
+    if (!$berhasilSimpan && !move_uploaded_file($tmp, $tujuan)) {
         return ['ok' => false, 'path' => null, 'error' => 'Gagal menyimpan file foto ke server.'];
     }
 
@@ -322,15 +638,58 @@ function inisial_nama(string $nama): string
     return mb_strtoupper(mb_substr($bersih, 0, 1));
 }
 
-function buat_url_ulasan(string $token): string
+function base_url_aplikasi(): string
 {
-    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost:8000';
+    $scheme = permintaan_https() ? 'https' : 'http';
+    $rawHost = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost:8000');
+    $host = preg_match('/^[a-z0-9.-]+(:\d{1,5})?$/i', $rawHost) === 1 ? $rawHost : 'localhost:8000';
     $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
     if (str_ends_with($dir, '/admin')) {
         $dir = substr($dir, 0, -6);
     }
-    return $scheme . '://' . $host . $dir . '/ulas.php?token=' . urlencode($token);
+    return $scheme . '://' . $host . $dir;
+}
+
+function buat_url_ulasan(string $token): string
+{
+    return base_url_aplikasi() . '/ulas.php?token=' . urlencode($token);
+}
+
+function buat_url_pantau(string $token): string
+{
+    return base_url_aplikasi() . '/pantau.php?token=' . urlencode($token);
+}
+
+function buat_link_wa_status(array $pesanan, string $urlPantau): string
+{
+    $statusKey = (string) ($pesanan['status'] ?? 'baru');
+    $statusLabel = STATUS_PESANAN[$statusKey] ?? $statusKey;
+    $statusDesc = match ($statusKey) {
+        'diproses'   => 'sedang kami kerjakan/siapkan',
+        'dikirim'    => 'sedang dalam pengiriman ke alamat Anda',
+        'selesai'    => 'telah selesai dan sampai di tujuan',
+        'dibatalkan' => 'dibatalkan sesuai konfirmasi',
+        default      => 'sudah kami terima',
+    };
+
+    $baris = [
+        'Halo Kak ' . ($pesanan['nama_pelanggan'] ?? '') . '! 👋',
+        '',
+        'Pesanan gerabah Anda (' . ($pesanan['kode_pesanan'] ?? '-') . ') ' . $statusDesc . ':',
+        '• Produk: ' . ($pesanan['nama_produk'] ?? '-') . ' x ' . (int) ($pesanan['jumlah'] ?? 1),
+        '• Status: ' . $statusLabel,
+    ];
+    if (!empty($pesanan['estimasi_sampai'])) {
+        $baris[] = '• Estimasi sampai: ' . $pesanan['estimasi_sampai'];
+    }
+    $baris[] = '';
+    $baris[] = 'Pantau perkembangan pesanan Anda kapan saja lewat link berikut:';
+    $baris[] = '👉 ' . $urlPantau;
+    $baris[] = '';
+    $baris[] = 'Terima kasih!';
+    $baris[] = '— ' . UMKM_NAMA;
+
+    return 'https://wa.me/' . normalisasi_no_hp((string) ($pesanan['no_hp'] ?? '')) . '?text=' . rawurlencode(implode("\n", $baris));
 }
 
 function buat_link_wa_ulasan(array $pesanan, string $urlUlasan): string
