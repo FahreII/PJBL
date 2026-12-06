@@ -383,10 +383,35 @@ $halamanAktif = 'produk';
       });
     }
 
-    function previewFoto(input) {
-      const file = input.files?.[0];
-      if (!file) return;
-      document.getElementById('p_preview').src = URL.createObjectURL(file);
+    async function previewFoto(input) {
+      const raw = input.files?.[0];
+      if (!raw) return;
+      try {
+        const buf = await raw.arrayBuffer();
+        if (buf.byteLength > 2 * 1024 * 1024) {
+          input.value = '';
+          if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran foto produk maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+          } else {
+            alert('Ukuran foto produk maksimal 2 MB.');
+          }
+          return;
+        }
+        const aman = new File([buf], raw.name || 'produk.jpg', { type: raw.type || 'image/jpeg', lastModified: Date.now() });
+        if (typeof DataTransfer !== 'undefined') {
+          const dt = new DataTransfer();
+          dt.items.add(aman);
+          input.files = dt.files;
+        }
+        document.getElementById('p_preview').src = URL.createObjectURL(aman);
+      } catch (err) {
+        input.value = '';
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({ icon: 'error', title: 'File tidak terbaca', text: 'Simpan foto produk ke penyimpanan lokal HP lalu pilih ulang.', confirmButtonColor: '#C2410C' });
+        } else {
+          alert('File gagal dibaca. Simpan foto ke penyimpanan lokal HP lalu pilih ulang.');
+        }
+      }
     }
 
     function bukaModalProduk(p = null) {

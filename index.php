@@ -1351,25 +1351,60 @@ $csrf = csrf_token();
       if (dz) dz.classList.remove('border-rose-400', 'bg-rose-50/70');
     }
 
-    function previewBuktiBayar(input) {
-      const file = input.files?.[0];
-      if (!file) { hapusBuktiBayar(); return; }
-      if (file.size > 2 * 1024 * 1024) {
+    let sedangProsesFile = 0;
+
+    async function stabilkanFileInput(input, maksBytes = 2 * 1024 * 1024) {
+      const raw = input?.files?.[0];
+      if (!raw) return null;
+      // Baca langsung ke memori (ArrayBuffer) agar pointer content:// Chrome Android/Galeri tidak memicu ERR_UPLOAD_FILE_CHANGED saat submit
+      const buf = await raw.arrayBuffer();
+      if (buf.byteLength > maksBytes) {
+        return { error: 'size' };
+      }
+      const tipe = raw.type || 'image/jpeg';
+      const nama = raw.name || 'gambar.jpg';
+      const aman = new File([buf], nama, { type: tipe, lastModified: Date.now() });
+      if (typeof DataTransfer !== 'undefined') {
+        const dt = new DataTransfer();
+        dt.items.add(aman);
+        input.files = dt.files;
+      }
+      return { file: aman };
+    }
+
+    async function previewBuktiBayar(input) {
+      if (!input.files?.[0]) { hapusBuktiBayar(); return; }
+      sedangProsesFile++;
+      try {
+        const res = await stabilkanFileInput(input, 2 * 1024 * 1024);
+        if (!res) { hapusBuktiBayar(); return; }
+        if (res.error === 'size') {
+          hapusBuktiBayar();
+          if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran bukti transfer maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+          } else {
+            alert('Ukuran bukti transfer maksimal 2 MB.');
+          }
+          return;
+        }
+        const file = res.file;
+        sembunyikanPeringatanBukti();
+        document.getElementById('previewBuktiImg').src = URL.createObjectURL(file);
+        document.getElementById('namaBuktiBayar').textContent = file.name;
+        document.getElementById('labelDropzoneBukti').classList.add('hidden');
+        const wrap = document.getElementById('wrapPreviewBukti');
+        wrap.classList.remove('hidden');
+        wrap.classList.add('flex');
+      } catch (err) {
         hapusBuktiBayar();
         if (typeof Swal !== 'undefined') {
-          Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran bukti transfer maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+          Swal.fire({ icon: 'error', title: 'File tidak terbaca', text: 'Simpan dulu screenshot bukti pembayaran ke penyimpanan lokal HP (Galeri/Unduhan), lalu pilih ulang.', confirmButtonColor: '#C2410C' });
         } else {
-          alert('Ukuran bukti transfer maksimal 2 MB.');
+          alert('File gagal dibaca dari galeri/cloud. Simpan ke penyimpanan lokal HP lalu pilih ulang.');
         }
-        return;
+      } finally {
+        sedangProsesFile = Math.max(0, sedangProsesFile - 1);
       }
-      sembunyikanPeringatanBukti();
-      document.getElementById('previewBuktiImg').src = URL.createObjectURL(file);
-      document.getElementById('namaBuktiBayar').textContent = file.name;
-      document.getElementById('labelDropzoneBukti').classList.add('hidden');
-      const wrap = document.getElementById('wrapPreviewBukti');
-      wrap.classList.remove('hidden');
-      wrap.classList.add('flex');
     }
 
     function hapusBuktiBayar() {
@@ -1386,6 +1421,13 @@ $csrf = csrf_token();
     }
 
     document.getElementById('formPesanan').addEventListener('submit', (e) => {
+      if (sedangProsesFile > 0) {
+        e.preventDefault();
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({ toast: true, position: 'top', showConfirmButton: false, timer: 2200, icon: 'info', title: 'Sedang memproses file gambar, tunggu sebentar lalu kirim ulang.' });
+        }
+        return;
+      }
       const pakaiQris = document.getElementById('metode_qris')?.checked ?? false;
       const fileBukti = document.getElementById('bukti_bayar')?.files?.[0];
       if (pakaiQris && !fileBukti) {
@@ -1409,24 +1451,38 @@ $csrf = csrf_token();
       }
     });
 
-    function previewFotoCustom(input) {
-      const file = input.files?.[0];
-      if (!file) { hapusFotoCustom(); return; }
-      if (file.size > 2 * 1024 * 1024) {
+    async function previewFotoCustom(input) {
+      if (!input.files?.[0]) { hapusFotoCustom(); return; }
+      sedangProsesFile++;
+      try {
+        const res = await stabilkanFileInput(input, 2 * 1024 * 1024);
+        if (!res) { hapusFotoCustom(); return; }
+        if (res.error === 'size') {
+          hapusFotoCustom();
+          if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran foto maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+          } else {
+            alert('Ukuran foto maksimal 2 MB.');
+          }
+          return;
+        }
+        const file = res.file;
+        document.getElementById('previewFotoCustomImg').src = URL.createObjectURL(file);
+        document.getElementById('namaFotoCustom').textContent = file.name;
+        document.getElementById('labelDropzoneCustom').classList.add('hidden');
+        const wrap = document.getElementById('wrapPreviewCustom');
+        wrap.classList.remove('hidden');
+        wrap.classList.add('flex');
+      } catch (err) {
         hapusFotoCustom();
         if (typeof Swal !== 'undefined') {
-          Swal.fire({ icon: 'error', title: 'File terlalu besar', text: 'Ukuran foto maksimal 2 MB.', confirmButtonColor: '#C2410C' });
+          Swal.fire({ icon: 'error', title: 'File tidak terbaca', text: 'Simpan dulu foto referensi ke penyimpanan lokal HP (Galeri/Unduhan), lalu pilih ulang.', confirmButtonColor: '#C2410C' });
         } else {
-          alert('Ukuran foto maksimal 2 MB.');
+          alert('File gagal dibaca dari galeri/cloud. Simpan ke penyimpanan lokal HP lalu pilih ulang.');
         }
-        return;
+      } finally {
+        sedangProsesFile = Math.max(0, sedangProsesFile - 1);
       }
-      document.getElementById('previewFotoCustomImg').src = URL.createObjectURL(file);
-      document.getElementById('namaFotoCustom').textContent = file.name;
-      document.getElementById('labelDropzoneCustom').classList.add('hidden');
-      const wrap = document.getElementById('wrapPreviewCustom');
-      wrap.classList.remove('hidden');
-      wrap.classList.add('flex');
     }
 
     function hapusFotoCustom() {
