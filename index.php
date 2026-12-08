@@ -414,8 +414,8 @@ $csrf = csrf_token();
 
   <!-- Section 2: Tentang Kami (Simpel Editorial + Gradien Kanan ke Kiri) -->
   <section id="profil" class="about-section relative scroll-mt-20 border-b border-[#E7E2D8] overflow-hidden">
-    <!-- Foto sisi kanan menyatu gradien ke kiri (desktop), tampil di atas pada mobile -->
-    <div class="about-photo-stage aspect-[16/10] sm:aspect-[16/8] lg:aspect-auto lg:absolute lg:inset-y-0 lg:right-0 lg:w-[54%]">
+    <!-- Foto sisi kanan menyatu gradien ke kiri (hanya tampil di desktop >= lg) -->
+    <div class="about-photo-stage hidden lg:block lg:absolute lg:inset-y-0 lg:right-0 lg:w-[54%]">
       <img src="<?= e($fotoProfilSrc) ?>"
            alt="<?= e(UMKM_NAMA) ?>"
            loading="lazy"
@@ -423,7 +423,7 @@ $csrf = csrf_token();
            <?= $fotoPakDarnoAda ? '' : 'style="object-position: 68% 52%"' ?>>
     </div>
 
-    <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-14 sm:pt-8 sm:pb-20 lg:py-24">
+    <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-14 sm:py-20 lg:py-24">
       <div class="lg:w-[46%] lg:pr-10">
         <p class="eyebrow">Tentang Kami</p>
         <h2 class="font-display text-3xl sm:text-[42px] font-semibold tracking-tight text-[#1C1917] leading-[1.12] mt-2">
