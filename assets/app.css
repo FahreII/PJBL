@@ -226,6 +226,33 @@
     flex-shrink: 0;
   }
 
+  /* Section Tentang Kami: latar gradien kanan ke kiri + foto menyatu gradien */
+  .about-section {
+    background: linear-gradient(to left, #EBDED0 0%, #F4EDE4 38%, #FAF8F4 76%, #FFFFFF 100%);
+  }
+
+  .about-photo-stage {
+    position: relative;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+  }
+
+  .about-photo-stage::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to left, rgba(45, 22, 11, 0.14) 0%, transparent 45%);
+    pointer-events: none;
+  }
+
+  @media (min-width: 1024px) {
+    .about-photo-stage {
+      -webkit-mask-image: linear-gradient(to left, #000 50%, rgba(0, 0, 0, 0.82) 70%, transparent 100%);
+      mask-image: linear-gradient(to left, #000 50%, rgba(0, 0, 0, 0.82) 70%, transparent 100%);
+    }
+  }
+
   /* Cards */
   .ui-card {
     background: var(--surface);
@@ -673,6 +700,46 @@
     background: var(--brand-soft);
     border-color: var(--brand-border);
     color: var(--brand-hover);
+  }
+
+  /* Shopee-style Size Variant Chips */
+  .variant-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 8px 13px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    background: #F7F5F0;
+    color: var(--ink);
+    border: 1.5px solid #E5DFD6;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    user-select: none;
+  }
+
+  .variant-chip:hover:not(:disabled) {
+    border-color: #D4A38C;
+    background: #FFF8F4;
+  }
+
+  .variant-chip.active {
+    background: var(--brand-soft);
+    border-color: var(--brand);
+    color: var(--brand-hover);
+    box-shadow: 0 0 0 1px var(--brand);
+  }
+
+  .variant-chip:disabled {
+    background: #F5F5F4;
+    border-color: #E7E5E4;
+    color: #A8A29E;
+    cursor: not-allowed;
+    text-decoration: line-through;
+    opacity: 0.72;
   }
 
   /* Interactive Star Rating Picker */

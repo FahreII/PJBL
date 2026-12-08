@@ -28,25 +28,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $langkahReload = 3;
         } else {
         $produkId = (int) ($_POST['produk_id'] ?? 0);
+        $varianId = max(0, (int) ($_POST['varian_id'] ?? 0));
         $tipe = ($_POST['tipe_pesanan'] ?? 'tersedia') === 'custom' ? 'custom' : 'tersedia';
         $namaCustom = trim((string) ($_POST['nama_produk_custom'] ?? ''));
         $namaProduk = $namaCustom;
         $hargaSatuan = 0;
 
         $stokTersedia = null;
+        $varianTerpilih = null;
+        $varianError = null;
         if ($produkId > 0) {
             $stmt = $pdo->prepare('SELECT id, nama, harga, kategori, stok FROM produk WHERE id = ? AND aktif = 1');
             $stmt->execute([$produkId]);
             $p = $stmt->fetch();
             if ($p) {
-                $namaProduk = ($tipe === 'custom' && $namaCustom !== '') ? $namaCustom : $p['nama'];
-                $hargaSatuan = ($tipe === 'custom' && $namaCustom !== '') ? 0 : (int) $p['harga'];
-                if ($p['kategori'] === 'tersedia') {
-                    $stokTersedia = (int) $p['stok'];
+                $stmtVar = $pdo->prepare('SELECT id, label, tinggi_cm, diameter_cm, harga, stok FROM produk_varian WHERE produk_id = ? ORDER BY urutan ASC, id ASC');
+                $stmtVar->execute([$produkId]);
+                $daftarVarianDb = $stmtVar->fetchAll();
+
+                if (!empty($daftarVarianDb)) {
+                    foreach ($daftarVarianDb as $vRow) {
+                        if ((int) $vRow['id'] === $varianId) {
+                            $varianTerpilih = $vRow;
+                            break;
+                        }
+                    }
+                    if ($varianTerpilih !== null) {
+                        $namaProduk = ($tipe === 'custom' && $namaCustom !== '')
+                            ? $namaCustom
+                            : mb_substr($p['nama'] . ' (' . $varianTerpilih['label'] . ')', 0, 150);
+                        $hargaSatuan = ($tipe === 'custom' && $namaCustom !== '') ? 0 : (int) $varianTerpilih['harga'];
+                        if ($p['kategori'] === 'tersedia') {
+                            $stokTersedia = (int) $varianTerpilih['stok'];
+                        }
+                    } else {
+                        $varianId = 0;
+                        $namaProduk = $p['nama'];
+                        $varianError = 'Silakan pilih ukuran produk terlebih dahulu.';
+                    }
+                } else {
+                    $varianId = 0;
+                    $namaProduk = ($tipe === 'custom' && $namaCustom !== '') ? $namaCustom : $p['nama'];
+                    $hargaSatuan = ($tipe === 'custom' && $namaCustom !== '') ? 0 : (int) $p['harga'];
+                    if ($p['kategori'] === 'tersedia') {
+                        $stokTersedia = (int) $p['stok'];
+                    }
                 }
             } else {
                 $produkId = 0;
+                $varianId = 0;
             }
+        } else {
+            $varianId = 0;
         }
 
         $hasil = validasi_input_pesanan([
@@ -97,6 +130,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        if ($varianError !== null) {
+            $errorForm[] = $varianError;
+            $bukaModalOtomatis = true;
+            $gagalUpload = true;
+            $langkahReload = 1;
+        }
+
         if (!$hasil['ok']) {
             $errorForm = array_merge($hasil['errors'], $errorForm);
             $bukaModalOtomatis = true;
@@ -111,33 +151,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $pdo->beginTransaction();
             try {
-                // Kurangi stok secara atomik khusus produk kategori tersedia
+                // Kurangi stok secara atomik khusus produk kategori tersedia (per varian bila ada)
                 if ($produkId > 0 && $d['tipe_pesanan'] === 'tersedia') {
-                    $updStok = $pdo->prepare("UPDATE produk SET stok = stok - ? WHERE id = ? AND kategori = 'tersedia' AND stok >= ?");
-                    $updStok->execute([$d['jumlah'], $produkId, $d['jumlah']]);
-                    if ($updStok->rowCount() === 0) {
-                        $pdo->rollBack();
-                        $stmtSisa = $pdo->prepare('SELECT stok FROM produk WHERE id = ? LIMIT 1');
-                        $stmtSisa->execute([$produkId]);
-                        $sisaNow = (int) ($stmtSisa->fetchColumn() ?: 0);
-                        $errorForm[] = $sisaNow > 0
-                            ? "Stok produk tidak mencukupi (tersisa {$sisaNow} unit)."
-                            : 'Maaf, stok produk ini sedang habis.';
-                        $bukaModalOtomatis = true;
-                        $gagalUpload = true;
-                        $langkahReload = 1;
+                    if ($varianTerpilih !== null) {
+                        $updVar = $pdo->prepare('UPDATE produk_varian SET stok = stok - ? WHERE id = ? AND produk_id = ? AND stok >= ?');
+                        $updVar->execute([$d['jumlah'], $varianId, $produkId, $d['jumlah']]);
+                        if ($updVar->rowCount() === 0) {
+                            $pdo->rollBack();
+                            $stmtSisa = $pdo->prepare('SELECT stok FROM produk_varian WHERE id = ? AND produk_id = ? LIMIT 1');
+                            $stmtSisa->execute([$varianId, $produkId]);
+                            $sisaNow = (int) ($stmtSisa->fetchColumn() ?: 0);
+                            $errorForm[] = $sisaNow > 0
+                                ? "Stok ukuran {$varianTerpilih['label']} tidak mencukupi (tersisa {$sisaNow} unit)."
+                                : "Maaf, stok ukuran {$varianTerpilih['label']} sedang habis.";
+                            $bukaModalOtomatis = true;
+                            $gagalUpload = true;
+                            $langkahReload = 1;
+                        } else {
+                            $pdo->prepare('UPDATE produk SET stok = (SELECT COALESCE(SUM(stok), 0) FROM produk_varian WHERE produk_id = ?) WHERE id = ?')
+                                ->execute([$produkId, $produkId]);
+                        }
+                    } else {
+                        $updStok = $pdo->prepare("UPDATE produk SET stok = stok - ? WHERE id = ? AND kategori = 'tersedia' AND stok >= ?");
+                        $updStok->execute([$d['jumlah'], $produkId, $d['jumlah']]);
+                        if ($updStok->rowCount() === 0) {
+                            $pdo->rollBack();
+                            $stmtSisa = $pdo->prepare('SELECT stok FROM produk WHERE id = ? LIMIT 1');
+                            $stmtSisa->execute([$produkId]);
+                            $sisaNow = (int) ($stmtSisa->fetchColumn() ?: 0);
+                            $errorForm[] = $sisaNow > 0
+                                ? "Stok produk tidak mencukupi (tersisa {$sisaNow} unit)."
+                                : 'Maaf, stok produk ini sedang habis.';
+                            $bukaModalOtomatis = true;
+                            $gagalUpload = true;
+                            $langkahReload = 1;
+                        }
                     }
                 }
 
                 if (!$bukaModalOtomatis) {
                     $pdo->prepare(
-                        'INSERT INTO pesanan (kode_pesanan, produk_id, tipe_pesanan, nama_produk, harga_satuan, jumlah, total_estimasi, nama_pelanggan, no_hp, wilayah, alamat, latitude, longitude, jarak_km, ongkir_estimasi, catatan, foto_referensi, metode_bayar, bukti_bayar, tracking_token, review_token)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        'INSERT INTO pesanan (kode_pesanan, produk_id, varian_id, tipe_pesanan, nama_produk, harga_satuan, jumlah, total_estimasi, nama_pelanggan, no_hp, wilayah, alamat, latitude, longitude, jarak_km, ongkir_estimasi, catatan, foto_referensi, metode_bayar, bukti_bayar, tracking_token, review_token)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
                     )->execute([
                         $kode,
                         $produkId > 0 ? $produkId : null,
+                        $varianTerpilih !== null ? $varianId : null,
                         $d['tipe_pesanan'],
-                        $d['nama_produk'],
+                        mb_substr($d['nama_produk'], 0, 150),
                         $hargaSatuan,
                         $d['jumlah'],
                         $totalEstimasi,
@@ -197,6 +258,8 @@ if (!empty($_SESSION['order_terakhir'])) {
 $flash = ambil_flash();
 
 $semuaProduk = $pdo->query('SELECT * FROM produk WHERE aktif = 1 ORDER BY kategori ASC, id ASC')->fetchAll();
+$varianProdukMap = ambil_varian_produk_map($pdo, array_map(static fn(array $r): int => (int) $r['id'], $semuaProduk));
+$produkReloadData = null;
 $ratingProdukRows = $pdo->query(
     'SELECT produk_id, ROUND(AVG(rating), 1) AS rata, COUNT(*) AS jumlah
      FROM ulasan
@@ -349,57 +412,47 @@ $csrf = csrf_token();
     </div>
   </section>
 
-  <!-- Section 2: Profil Rumah Gerabah Darno Production & Penjelasan Gerabah -->
-  <section id="profil" class="scroll-mt-20 py-12 sm:py-20 bg-[#F7F5F0] border-b border-[#E7E2D8]">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6">
-      <div class="grid lg:grid-cols-12 gap-7 lg:gap-12 items-center">
+  <!-- Section 2: Tentang Kami (Simpel Editorial + Gradien Kanan ke Kiri) -->
+  <section id="profil" class="about-section relative scroll-mt-20 border-b border-[#E7E2D8] overflow-hidden">
+    <!-- Foto sisi kanan menyatu gradien ke kiri (desktop), tampil di atas pada mobile -->
+    <div class="about-photo-stage aspect-[16/10] sm:aspect-[16/8] lg:aspect-auto lg:absolute lg:inset-y-0 lg:right-0 lg:w-[54%]">
+      <img src="<?= e($fotoProfilSrc) ?>"
+           alt="<?= e(UMKM_NAMA) ?>"
+           loading="lazy"
+           class="w-full h-full object-cover"
+           <?= $fotoPakDarnoAda ? '' : 'style="object-position: 68% 52%"' ?>>
+    </div>
 
-        <!-- Foto Profil / Workshop -->
-        <div class="lg:col-span-5">
-          <div class="relative rounded-2xl overflow-hidden border border-[#E7E2D8] bg-[#EFECE6] shadow-xs aspect-[16/10] sm:aspect-[5/4]">
-            <img src="<?= e($fotoProfilSrc) ?>"
-                 alt="<?= $fotoPakDarnoAda ? 'Pemilik ' . e(UMKM_NAMA) : 'Rumah Produksi ' . e(UMKM_NAMA) ?>"
-                 loading="lazy" class="w-full h-full object-cover">
-            <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent p-4">
-              <p class="text-white font-bold text-sm leading-tight"><?= e(UMKM_NAMA) ?></p>
-              <p class="text-amber-200/90 text-xs mt-0.5"><?= e(UMKM_LOKASI) ?>, Bantul</p>
-            </div>
+    <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-14 sm:pt-8 sm:pb-20 lg:py-24">
+      <div class="lg:w-[52%] lg:pr-10">
+        <p class="eyebrow">Tentang Kami</p>
+        <h2 class="font-display text-3xl sm:text-[42px] font-semibold tracking-tight text-[#1C1917] leading-[1.12] mt-2">
+          Gerabah Tradisional<br>Sejak 2006
+        </h2>
+        <div class="mt-4 h-[3px] w-14 rounded-full bg-[#B83D12]"></div>
+
+        <p class="mt-6 text-sm sm:text-[15.5px] text-[#44403C] leading-relaxed max-w-lg">
+          <strong><?= e(UMKM_NAMA) ?></strong> memproduksi gerabah tanah liat di <?= e(UMKM_LOKASI) ?> sejak 2006. Kami tetap mempertahankan pembuatan manual tradisional hingga proses pembakaran agar setiap produk kuat dan kokoh — telah dipercaya hingga pengiriman luar negeri dengan standar packing ekstra aman.
+        </p>
+
+        <dl class="mt-7 pt-6 border-t border-[#DFD5C8] grid grid-cols-3 gap-3 sm:gap-5 max-w-lg">
+          <div>
+            <dt class="font-display text-base sm:text-xl font-semibold text-[#1C1917] leading-tight tabular">2006</dt>
+            <dd class="mt-1 text-[11px] sm:text-xs text-[#6B625A] leading-snug">Mulai produksi</dd>
           </div>
+          <div>
+            <dt class="font-display text-base sm:text-xl font-semibold text-[#1C1917] leading-tight">Manual</dt>
+            <dd class="mt-1 text-[11px] sm:text-xs text-[#6B625A] leading-snug">Tradisional &amp; kokoh</dd>
+          </div>
+          <div>
+            <dt class="font-display text-base sm:text-xl font-semibold text-[#1C1917] leading-tight">Luar Negeri</dt>
+            <dd class="mt-1 text-[11px] sm:text-xs text-[#6B625A] leading-snug">Packing ekstra aman</dd>
+          </div>
+        </dl>
+
+        <div class="mt-8">
+          <a href="#katalog" class="btn btn-brand btn-pill px-6">Lihat Katalog &rarr;</a>
         </div>
-
-        <!-- Penjelasan Ringkas Gerabah & Profil Bengkel -->
-        <div class="lg:col-span-7 space-y-5">
-          <div class="space-y-1.5">
-            <p class="eyebrow">Tentang Kami</p>
-            <h2 class="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#1C1917] leading-snug">
-              Langsung dari Tangan Pengrajin Kasongan
-            </h2>
-          </div>
-
-          <p class="text-sm sm:text-[15px] text-[#44403C] leading-relaxed">
-            <strong>Gerabah</strong> adalah kerajinan tanah liat alami yang dibentuk manual lalu dibakar hingga kokoh. <strong><?= e(UMKM_NAMA) ?></strong> mengerjakan semua bentuk desain &mdash; mulai dari vas, pot, guci, tungku, hingga pesanan custom satuan maupun proyek, dengan pengiriman DIY via web dan seluruh Indonesia via WhatsApp.
-          </p>
-
-          <div class="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
-              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">Asli Pengrajin</p>
-              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Produksi langsung di Kasongan</p>
-            </div>
-            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
-              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">Semua Desain</p>
-              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Siap pakai &amp; custom bebas</p>
-            </div>
-            <div class="p-3 sm:p-4 rounded-2xl bg-white border border-[#E7E2D8] text-center sm:text-left">
-              <p class="font-bold text-[#1C1917] text-xs sm:text-sm leading-tight">DIY &amp; Nasional</p>
-              <p class="text-[11px] sm:text-xs text-[#78716C] mt-1 leading-snug">Luar DIY lewat WhatsApp</p>
-            </div>
-          </div>
-
-          <div class="pt-1">
-            <a href="#katalog" class="btn btn-brand btn-sm">Jelajahi Koleksi &rarr;</a>
-          </div>
-        </div>
-
       </div>
     </div>
   </section>
@@ -435,29 +488,40 @@ $csrf = csrf_token();
           <?php
             $fotoSrc = path_foto_aman($p['foto']);
             $isCustomKat = $p['kategori'] === 'custom';
-            $stokVal = (int) ($p['stok'] ?? 0);
+            $varianProduk = $varianProdukMap[(int) $p['id']] ?? [];
+            $ringkasVar = ringkas_varian_produk($varianProduk);
+            $punyaVarian = $ringkasVar['punya_varian'];
+            $stokVal = $punyaVarian ? $ringkasVar['stok_total'] : (int) ($p['stok'] ?? 0);
             $habis = !$isCustomKat && $stokVal <= 0;
-            $dimensiProduk = format_dimensi_produk($p);
+            $dimensiProduk = $punyaVarian ? $ringkasVar['ringkasan_ukuran'] : format_dimensi_produk($p);
+            $hargaKartuMin = $punyaVarian ? $ringkasVar['harga_min'] : (int) $p['harga'];
+            $hargaKartuMax = $punyaVarian ? $ringkasVar['harga_max'] : (int) $p['harga'];
+            $cariVarian = implode(' ', array_column($varianProduk, 'label'));
             $ratInfo = $ratingProdukMap[(int) $p['id']] ?? null;
-            $produkPayload = json_encode([
+            $produkObj = [
                 'id'          => (int) $p['id'],
                 'nama'        => $p['nama'],
                 'kategori'    => $p['kategori'],
-                'harga'       => (int) $p['harga'],
+                'harga'       => $hargaKartuMin,
+                'harga_max'   => $hargaKartuMax,
                 'satuan'      => $p['satuan'],
                 'stok'        => $stokVal,
                 'tinggi_cm'   => (string) ($p['tinggi_cm'] ?? ''),
-                'lebar_cm'    => (string) ($p['lebar_cm'] ?? ''),
                 'diameter_cm' => (string) ($p['diameter_cm'] ?? ''),
                 'dimensi'     => $dimensiProduk,
                 'deskripsi'   => $p['deskripsi'],
                 'rating'      => $ratInfo ? $ratInfo['rata'] : '',
                 'ulasan'      => $ratInfo ? $ratInfo['jumlah'] : 0,
                 'foto'        => $fotoSrc,
-            ], JSON_HEX_APOS | JSON_HEX_QUOT);
+                'varian'      => $varianProduk,
+            ];
+            if ($bukaModalOtomatis && (int) ($_POST['produk_id'] ?? 0) === (int) $p['id']) {
+                $produkReloadData = $produkObj;
+            }
+            $produkPayload = json_encode($produkObj, JSON_HEX_APOS | JSON_HEX_QUOT);
           ?>
           <article data-kat="<?= e($p['kategori']) ?>"
-                   data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['deskripsi'] . ' ' . $dimensiProduk . ' ' . $p['kategori'])) ?>"
+                   data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['deskripsi'] . ' ' . $dimensiProduk . ' ' . $cariVarian . ' ' . $p['kategori'])) ?>"
                    onclick='bukaDetailProduk(<?= $produkPayload ?>)'
                    class="kartu-produk craft-card overflow-hidden flex flex-col cursor-pointer <?= $habis ? 'opacity-75' : '' ?>">
             <div class="photo-frame aspect-square relative">
@@ -491,8 +555,8 @@ $csrf = csrf_token();
 
               <div class="pt-2.5 mt-auto border-t border-stone-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <p class="tabular font-extrabold text-[#B83D12] text-sm sm:text-[15px] truncate">
-                  <?php if ((int) $p['harga'] > 0): ?>
-                    <?= ($isCustomKat ? 'Mulai ' : '') . rupiah($p['harga']) ?>
+                  <?php if ($hargaKartuMin > 0): ?>
+                    <?= (($isCustomKat || $hargaKartuMax > $hargaKartuMin) ? 'Mulai ' : '') . rupiah($hargaKartuMin) ?>
                   <?php else: ?>
                     Sesuai desain
                   <?php endif; ?>
@@ -681,9 +745,17 @@ $csrf = csrf_token();
           </span>
         </div>
 
+        <div id="d_varian_wrap" class="hidden space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Pilih Ukuran</p>
+            <span id="d_varian_dipilih" class="text-xs font-bold text-[#B83D12] tabular"></span>
+          </div>
+          <div id="d_varian_list" class="flex flex-wrap gap-2"></div>
+        </div>
+
         <div id="d_dimensi_wrap" class="hidden space-y-1.5">
           <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Detail Ukuran</p>
-          <div id="d_dimensi_grid" class="grid grid-cols-3 gap-2"></div>
+          <div id="d_dimensi_grid" class="grid grid-cols-2 gap-2"></div>
         </div>
 
         <div class="space-y-1.5">
@@ -760,6 +832,7 @@ $csrf = csrf_token();
           <input type="hidden" name="aksi" value="buat_pesanan">
           <input type="text" name="website_hp" value="" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
           <input type="hidden" name="produk_id" id="m_produk_id" value="<?= (int) ($_POST['produk_id'] ?? 0) ?>">
+          <input type="hidden" name="varian_id" id="m_varian_id" value="<?= (int) ($_POST['varian_id'] ?? 0) ?>">
           <input type="hidden" name="tipe_pesanan" id="m_tipe_pesanan" value="<?= e($_POST['tipe_pesanan'] ?? 'tersedia') ?>">
           <input type="hidden" name="latitude" id="m_lat" value="<?= e((string) ($_POST['latitude'] ?? '')) ?>">
           <input type="hidden" name="longitude" id="m_lng" value="<?= e((string) ($_POST['longitude'] ?? '')) ?>">
@@ -775,6 +848,15 @@ $csrf = csrf_token();
                   <p id="m_dimensi_label" class="hidden text-[11px] font-medium text-[#78716C] mt-0.5 tabular"></p>
                   <p id="m_harga_label" class="text-xs font-bold text-[#B83D12] mt-1 tabular"></p>
                 </div>
+              </div>
+
+              <!-- Pilihan Ukuran ala Shopee (tampil bila produk punya varian) -->
+              <div id="bungkusVarianPesan" class="hidden space-y-2 p-3.5 rounded-2xl bg-[#FAF9F6] border border-[#E7E2D8]">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="field-label">Ukuran</span>
+                  <span id="m_varian_dipilih" class="text-xs font-bold text-[#B83D12] tabular"></span>
+                </div>
+                <div id="m_varian_list" class="flex flex-wrap gap-2"></div>
               </div>
 
               <!-- Khusus Custom Bebas (tersembunyi untuk produk tersedia) -->
@@ -1130,6 +1212,9 @@ $csrf = csrf_token();
 
     let katAktif = 'semua';
     let produkDetailAktif = null;
+    let varianDetailAktif = null;
+    let produkOrderAktif = null;
+    let varianOrderAktif = null;
 
     function filterKatalog(kat, btn) {
       katAktif = kat;
@@ -1153,52 +1238,10 @@ $csrf = csrf_token();
       if (kosong) kosong.classList.toggle('hidden', tampil > 0);
     }
 
-    function bukaDetailProduk(p) {
-      produkDetailAktif = p;
-      const isCustom = p.kategori === 'custom';
-      const stok = Number(p.stok || 0);
-      const habis = !isCustom && stok <= 0;
-
-      document.getElementById('d_foto').src = p.foto;
-      document.getElementById('d_foto').alt = p.nama;
-      document.getElementById('d_nama').textContent = p.nama;
-      document.getElementById('d_deskripsi').textContent = p.deskripsi || '-';
-
-      const katBadge = document.getElementById('d_kat_badge');
-      katBadge.textContent = isCustom ? 'Custom' : 'Tersedia';
-      katBadge.className = 'badge shadow-xs ' + (isCustom ? 'bg-slate-900/90 text-white' : 'bg-white/95 text-slate-800');
-
-      const stokBadge = document.getElementById('d_stok_badge');
-      if (isCustom) {
-        stokBadge.classList.add('hidden');
-      } else {
-        stokBadge.classList.remove('hidden');
-        if (habis) {
-          stokBadge.textContent = 'Stok Habis';
-          stokBadge.className = 'badge bg-rose-600 text-white shadow-xs';
-        } else if (stok <= 5) {
-          stokBadge.textContent = 'Sisa ' + stok + ' ' + p.satuan;
-          stokBadge.className = 'badge bg-amber-500 text-white shadow-xs tabular';
-        } else {
-          stokBadge.textContent = 'Stok ' + stok + ' ' + p.satuan;
-          stokBadge.className = 'badge bg-emerald-600 text-white shadow-xs tabular';
-        }
-      }
-
-      const ratWrap = document.getElementById('d_rating_wrap');
-      if (p.rating && Number(p.ulasan) > 0) {
-        document.getElementById('d_rating_val').textContent = p.rating + ' (' + p.ulasan + ')';
-        ratWrap.classList.remove('hidden');
-        ratWrap.classList.add('inline-flex');
-      } else {
-        ratWrap.classList.add('hidden');
-        ratWrap.classList.remove('inline-flex');
-      }
-
+    function renderDimensiDetail(tinggi, diameter) {
       const dimItems = [
-        ['Tinggi', p.tinggi_cm],
-        ['Lebar', p.lebar_cm],
-        ['Diameter', p.diameter_cm],
+        ['Tinggi', tinggi],
+        ['Diameter', diameter],
       ].filter(([, v]) => (v || '').trim() !== '');
 
       const dimWrap = document.getElementById('d_dimensi_wrap');
@@ -1223,8 +1266,30 @@ $csrf = csrf_token();
       } else {
         dimWrap.classList.add('hidden');
       }
+    }
 
-      const harga = Number(p.harga || 0);
+    function perbaruiStokDanHargaDetail(p, stok, harga, tinggi, diameter) {
+      const isCustom = p.kategori === 'custom';
+      const habis = !isCustom && stok <= 0;
+      const stokBadge = document.getElementById('d_stok_badge');
+      if (isCustom) {
+        stokBadge.classList.add('hidden');
+      } else {
+        stokBadge.classList.remove('hidden');
+        if (habis) {
+          stokBadge.textContent = 'Stok Habis';
+          stokBadge.className = 'badge bg-rose-600 text-white shadow-xs';
+        } else if (stok <= 5) {
+          stokBadge.textContent = 'Sisa ' + stok + ' ' + p.satuan;
+          stokBadge.className = 'badge bg-amber-500 text-white shadow-xs tabular';
+        } else {
+          stokBadge.textContent = 'Stok ' + stok + ' ' + p.satuan;
+          stokBadge.className = 'badge bg-emerald-600 text-white shadow-xs tabular';
+        }
+      }
+
+      renderDimensiDetail(tinggi, diameter);
+
       document.getElementById('d_harga').textContent = harga > 0
         ? (isCustom ? 'Mulai ' : '') + 'Rp ' + harga.toLocaleString('id-ID') + ' / ' + p.satuan
         : 'Sesuai desain';
@@ -1232,6 +1297,81 @@ $csrf = csrf_token();
       const btnPesan = document.getElementById('d_btn_pesan');
       btnPesan.disabled = habis;
       btnPesan.textContent = habis ? 'Stok Habis' : 'Pesan Sekarang →';
+    }
+
+    function pilihVarianDetail(v) {
+      const p = produkDetailAktif;
+      if (!p || !v) return;
+      varianDetailAktif = v;
+      document.getElementById('d_varian_dipilih').textContent = v.label || '';
+      document.querySelectorAll('#d_varian_list .variant-chip').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.vid) === Number(v.id));
+      });
+      perbaruiStokDanHargaDetail(
+        p,
+        Number(v.stok || 0),
+        Number(v.harga || 0),
+        v.tinggi_cm || '',
+        v.diameter_cm || ''
+      );
+    }
+
+    function bukaDetailProduk(p) {
+      produkDetailAktif = p;
+      varianDetailAktif = null;
+      const isCustom = p.kategori === 'custom';
+      const daftarVarian = Array.isArray(p.varian) ? p.varian : [];
+
+      document.getElementById('d_foto').src = p.foto;
+      document.getElementById('d_foto').alt = p.nama;
+      document.getElementById('d_nama').textContent = p.nama;
+      document.getElementById('d_deskripsi').textContent = p.deskripsi || '-';
+
+      const katBadge = document.getElementById('d_kat_badge');
+      katBadge.textContent = isCustom ? 'Custom' : 'Tersedia';
+      katBadge.className = 'badge shadow-xs ' + (isCustom ? 'bg-slate-900/90 text-white' : 'bg-white/95 text-slate-800');
+
+      const ratWrap = document.getElementById('d_rating_wrap');
+      if (p.rating && Number(p.ulasan) > 0) {
+        document.getElementById('d_rating_val').textContent = p.rating + ' (' + p.ulasan + ')';
+        ratWrap.classList.remove('hidden');
+        ratWrap.classList.add('inline-flex');
+      } else {
+        ratWrap.classList.add('hidden');
+        ratWrap.classList.remove('inline-flex');
+      }
+
+      const varWrap = document.getElementById('d_varian_wrap');
+      const varList = document.getElementById('d_varian_list');
+      varList.innerHTML = '';
+
+      if (daftarVarian.length > 0) {
+        varWrap.classList.remove('hidden');
+        daftarVarian.forEach((v) => {
+          const habisVar = !isCustom && Number(v.stok || 0) <= 0;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'variant-chip tabular';
+          btn.dataset.vid = String(v.id);
+          btn.textContent = v.label;
+          btn.disabled = habisVar;
+          if (habisVar) btn.title = 'Ukuran ini sedang habis';
+          btn.addEventListener('click', () => pilihVarianDetail(v));
+          varList.appendChild(btn);
+        });
+        const defaultVar = daftarVarian.find((v) => isCustom || Number(v.stok || 0) > 0) || daftarVarian[0];
+        pilihVarianDetail(defaultVar);
+      } else {
+        varWrap.classList.add('hidden');
+        document.getElementById('d_varian_dipilih').textContent = '';
+        perbaruiStokDanHargaDetail(
+          p,
+          Number(p.stok || 0),
+          Number(p.harga || 0),
+          p.tinggi_cm || '',
+          p.diameter_cm || ''
+        );
+      }
 
       const body = document.getElementById('detailProdukBody');
       if (body) body.scrollTop = 0;
@@ -1246,8 +1386,9 @@ $csrf = csrf_token();
 
     function pesanDariDetail() {
       const p = produkDetailAktif;
+      const vid = varianDetailAktif ? Number(varianDetailAktif.id) : 0;
       tutupDetailProduk();
-      if (p) bukaModalProduk(p);
+      if (p) bukaModalProduk(p, vid);
     }
 
     document.getElementById('modalDetailProduk').addEventListener('click', (e) => {
@@ -1256,20 +1397,55 @@ $csrf = csrf_token();
 
     function ubahJumlah(delta) {
       const inp = document.getElementById('jumlah');
-      const next = Math.max(1, Math.min(maksStokAktif, Number(inp.value || 1) + delta));
+      const maks = Math.max(1, maksStokAktif);
+      const next = Math.max(1, Math.min(maks, Number(inp.value || 1) + delta));
       inp.value = String(next);
       perbaruiEstimasi();
     }
 
-    function bukaModalProduk(p) {
-      hargaAktif = Number(p.harga || 0);
+    function pilihVarianPesan(v) {
+      const p = produkOrderAktif;
+      if (!p || !v) return;
       const isCustom = p.kategori === 'custom';
-      maksStokAktif = isCustom ? 1000 : Math.max(1, Number(p.stok || 1));
+      varianOrderAktif = v;
+
+      document.getElementById('m_varian_id').value = String(v.id);
+      document.getElementById('m_varian_dipilih').textContent = v.label || '';
+      document.querySelectorAll('#m_varian_list .variant-chip').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.vid) === Number(v.id));
+      });
+
+      hargaAktif = Number(v.harga || 0);
+      maksStokAktif = isCustom ? 1000 : Math.max(0, Number(v.stok || 0));
       const inpJumlah = document.getElementById('jumlah');
-      inpJumlah.max = String(maksStokAktif);
-      inpJumlah.value = '1';
+      const batasMax = Math.max(1, maksStokAktif);
+      inpJumlah.max = String(batasMax);
+      if (Number(inpJumlah.value || 1) > batasMax) {
+        inpJumlah.value = String(batasMax);
+      }
+
+      const elDim = document.getElementById('m_dimensi_label');
+      elDim.textContent = 'Ukuran: ' + (v.label || '-');
+      elDim.classList.remove('hidden');
+
+      const teksStok = isCustom
+        ? ''
+        : (maksStokAktif > 0 ? ' · Stok ' + maksStokAktif + ' ' + p.satuan : ' · Stok Habis');
+      document.getElementById('m_harga_label').textContent = (hargaAktif > 0
+        ? (isCustom ? 'Mulai ' : '') + 'Rp ' + hargaAktif.toLocaleString('id-ID') + ' / ' + p.satuan
+        : 'Harga sesuai desain (konfirmasi WA)') + teksStok;
+
+      perbaruiEstimasi();
+    }
+
+    function bukaModalProduk(p, preselectVarianId = 0) {
+      produkOrderAktif = p;
+      varianOrderAktif = null;
+      const isCustom = p.kategori === 'custom';
+      const daftarVarian = Array.isArray(p.varian) ? p.varian : [];
 
       document.getElementById('m_produk_id').value = String(p.id);
+      document.getElementById('m_varian_id').value = '0';
       document.getElementById('m_tipe_pesanan').value = p.kategori;
       document.getElementById('badgeTipeModal').textContent = isCustom ? 'Pesanan Custom' : 'Produk Tersedia';
       document.getElementById('judulModal').textContent = isCustom ? 'Pesan Gerabah Custom' : 'Pesan Produk';
@@ -1281,18 +1457,53 @@ $csrf = csrf_token();
 
       document.getElementById('m_foto').src = p.foto;
       document.getElementById('m_nama_label').textContent = p.nama;
-      const elDim = document.getElementById('m_dimensi_label');
-      if (p.dimensi) {
-        elDim.textContent = 'Ukuran: ' + p.dimensi;
-        elDim.classList.remove('hidden');
+      const inpJumlah = document.getElementById('jumlah');
+      inpJumlah.value = '1';
+
+      const varWrap = document.getElementById('bungkusVarianPesan');
+      const varList = document.getElementById('m_varian_list');
+      varList.innerHTML = '';
+
+      if (daftarVarian.length > 0) {
+        varWrap.classList.remove('hidden');
+        daftarVarian.forEach((v) => {
+          const habisVar = !isCustom && Number(v.stok || 0) <= 0;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'variant-chip tabular';
+          btn.dataset.vid = String(v.id);
+          btn.textContent = v.label;
+          btn.disabled = habisVar;
+          if (habisVar) btn.title = 'Ukuran ini sedang habis';
+          btn.addEventListener('click', () => pilihVarianPesan(v));
+          varList.appendChild(btn);
+        });
+        const pilihanAwal = (preselectVarianId > 0
+            ? daftarVarian.find((v) => Number(v.id) === Number(preselectVarianId) && (isCustom || Number(v.stok || 0) > 0))
+            : null)
+          || daftarVarian.find((v) => isCustom || Number(v.stok || 0) > 0)
+          || daftarVarian[0];
+        pilihVarianPesan(pilihanAwal);
       } else {
-        elDim.textContent = '';
-        elDim.classList.add('hidden');
+        varWrap.classList.add('hidden');
+        document.getElementById('m_varian_dipilih').textContent = '';
+        hargaAktif = Number(p.harga || 0);
+        maksStokAktif = isCustom ? 1000 : Math.max(1, Number(p.stok || 1));
+        inpJumlah.max = String(maksStokAktif);
+
+        const elDim = document.getElementById('m_dimensi_label');
+        if (p.dimensi) {
+          elDim.textContent = 'Ukuran: ' + p.dimensi;
+          elDim.classList.remove('hidden');
+        } else {
+          elDim.textContent = '';
+          elDim.classList.add('hidden');
+        }
+        const teksStok = isCustom ? '' : ' · Stok ' + maksStokAktif + ' ' + p.satuan;
+        document.getElementById('m_harga_label').textContent = (hargaAktif > 0
+          ? (isCustom ? 'Mulai ' : '') + 'Rp ' + hargaAktif.toLocaleString('id-ID') + ' / ' + p.satuan
+          : 'Harga sesuai desain (konfirmasi WA)') + teksStok;
       }
-      const teksStok = isCustom ? '' : ' · Stok ' + maksStokAktif + ' ' + p.satuan;
-      document.getElementById('m_harga_label').textContent = (hargaAktif > 0
-        ? (isCustom ? 'Mulai ' : '') + 'Rp ' + hargaAktif.toLocaleString('id-ID') + ' / ' + p.satuan
-        : 'Harga sesuai desain (konfirmasi WA)') + teksStok;
 
       document.getElementById('labelWajibCustom').textContent = isCustom ? '(wajib detail ukuran/bentuk)' : '(opsional)';
       document.getElementById('catatan').required = isCustom;
@@ -1309,12 +1520,17 @@ $csrf = csrf_token();
     }
 
     function bukaModalCustom() {
+      produkOrderAktif = null;
+      varianOrderAktif = null;
       hargaAktif = 0;
       maksStokAktif = 1000;
       const inpJumlah = document.getElementById('jumlah');
       inpJumlah.max = '1000';
       inpJumlah.value = '1';
       document.getElementById('m_produk_id').value = '0';
+      document.getElementById('m_varian_id').value = '0';
+      document.getElementById('bungkusVarianPesan').classList.add('hidden');
+      document.getElementById('m_varian_list').innerHTML = '';
       document.getElementById('m_tipe_pesanan').value = 'custom';
       document.getElementById('badgeTipeModal').textContent = 'Pesanan Custom';
       document.getElementById('judulModal').textContent = 'Request Gerabah Custom';
@@ -1526,6 +1742,13 @@ $csrf = csrf_token();
         const cat = document.getElementById('catatan').value.trim();
 
         if (pid === 0 && customNama === '') { fokusField('nama_produk_custom', 'Isi nama/bentuk produk custom dulu'); return; }
+        if (produkOrderAktif && Array.isArray(produkOrderAktif.varian) && produkOrderAktif.varian.length > 0) {
+          if (!varianOrderAktif) { fokusField('bungkusVarianPesan', 'Pilih ukuran produk terlebih dahulu'); return; }
+          if (tipe !== 'custom' && Number(varianOrderAktif.stok || 0) < qty) {
+            fokusField('bungkusVarianPesan', 'Stok ukuran terpilih tidak mencukupi');
+            return;
+          }
+        }
         if (qty < 1) { fokusField('jumlah', 'Jumlah minimal 1 unit'); return; }
         if (tipe === 'custom' && cat === '') { fokusField('catatan', 'Tuliskan detail ukuran/bentuk custom'); return; }
       }
@@ -1543,7 +1766,8 @@ $csrf = csrf_token();
 
         const pid = Number(document.getElementById('m_produk_id').value || 0);
         const tipe = document.getElementById('m_tipe_pesanan').value;
-        const namaItem = pid > 0 ? document.getElementById('m_nama_label').textContent : document.getElementById('nama_produk_custom').value.trim();
+        const labelVar = varianOrderAktif && varianOrderAktif.label ? ' (' + varianOrderAktif.label + ')' : '';
+        const namaItem = pid > 0 ? (document.getElementById('m_nama_label').textContent + labelVar) : document.getElementById('nama_produk_custom').value.trim();
         const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
         const subtotal = hargaAktif > 0 ? hargaAktif * qty : 0;
         const estOngkir = hitungEstimasiOngkirJs(jarakAktifKm, tipe, qty);
@@ -1753,8 +1977,9 @@ $csrf = csrf_token();
 
     function pesanLuarDiyWa() {
       const pid = Number(document.getElementById('m_produk_id').value || 0);
+      const labelVar = varianOrderAktif && varianOrderAktif.label ? ' (' + varianOrderAktif.label + ')' : '';
       const produk = pid > 0
-        ? document.getElementById('m_nama_label').textContent
+        ? (document.getElementById('m_nama_label').textContent + labelVar)
         : (document.getElementById('nama_produk_custom').value.trim() || 'Gerabah Custom');
       const qty = Math.max(1, Number(document.getElementById('jumlah').value || 1));
       const nama = document.getElementById('nama_pelanggan').value.trim() || '-';
@@ -1795,13 +2020,27 @@ $csrf = csrf_token();
     });
 
     <?php if ($bukaModalOtomatis): ?>
-    const isCustomReload = document.getElementById('m_tipe_pesanan').value === 'custom';
-    document.getElementById('badgeTipeModal').textContent = isCustomReload ? 'Pesanan Custom' : 'Produk Tersedia';
-    if (document.getElementById('m_produk_id').value === '0') {
-      document.getElementById('previewProduk').classList.add('hidden');
-      document.getElementById('bungkusNamaCustom').classList.remove('hidden');
+    const reloadProduk = <?= json_encode($produkReloadData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    const reloadQty = <?= max(1, (int) ($_POST['jumlah'] ?? 1)) ?>;
+    const reloadVid = <?= max(0, (int) ($_POST['varian_id'] ?? 0)) ?>;
+    const reloadMetode = <?= json_encode((string) ($_POST['metode_bayar'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    if (reloadProduk) {
+      bukaModalProduk(reloadProduk, reloadVid);
+      document.getElementById('jumlah').value = String(Math.min(Math.max(1, maksStokAktif), reloadQty));
+      if (reloadMetode === 'qris' || reloadMetode === 'konfirmasi_wa') {
+        document.getElementById('metode_qris').checked = reloadMetode === 'qris';
+        document.getElementById('metode_wa').checked = reloadMetode === 'konfirmasi_wa';
+      }
+      perbaruiEstimasi();
+    } else {
+      const isCustomReload = document.getElementById('m_tipe_pesanan').value === 'custom';
+      document.getElementById('badgeTipeModal').textContent = isCustomReload ? 'Pesanan Custom' : 'Produk Tersedia';
+      if (document.getElementById('m_produk_id').value === '0') {
+        document.getElementById('previewProduk').classList.add('hidden');
+        document.getElementById('bungkusNamaCustom').classList.remove('hidden');
+      }
+      document.getElementById('bungkusFotoCustom').classList.toggle('hidden', !isCustomReload);
     }
-    document.getElementById('bungkusFotoCustom').classList.toggle('hidden', !isCustomReload);
     aturMetodeBayar();
     keLangkah(<?= (int) ($langkahReload ?? 2) ?>);
     cekWilayah(false);

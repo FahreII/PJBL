@@ -150,8 +150,22 @@ check($ringkas['saldo'] === 520000, 'Saldo bersih akurat');
 check($ringkas['unit_kas'] === 15, 'Total unit kas akurat');
 check(sumber_kas_kode(['pesanan_id' => 9]) === 'web' && sumber_kas_label(['pesanan_id' => 9]) === 'Pesanan Web', 'Label sumber Web benar');
 check(sumber_kas_kode(['pesanan_id' => null]) === 'offline' && sumber_kas_label(['pesanan_id' => null]) === 'Offline / Manual', 'Label sumber Offline benar');
-check(format_dimensi_produk(['tinggi_cm' => '30', 'lebar_cm' => '18', 'diameter_cm' => '16']) === 'T 30 cm · L 18 cm · Ø 16 cm', 'Format dimensi produk 3 ukuran benar');
+check(format_dimensi_produk(['tinggi_cm' => '30', 'lebar_cm' => '18', 'diameter_cm' => '16']) === 'T 30 cm · Ø 16 cm', 'Format dimensi produk hanya Tinggi & Diameter (tanpa Lebar)');
 check(format_dimensi_produk(['tinggi_cm' => 'Custom', 'lebar_cm' => '', 'diameter_cm' => '40 cm']) === 'T Custom · Ø 40 cm', 'Format dimensi produk sebagian & teks custom benar');
+check(format_label_varian('8') === 'Ø 8 cm', 'Format label varian diameter angka saja benar');
+check(format_label_varian('10', '12') === 'Ø 10 cm · T 12 cm', 'Format label varian diameter + tinggi benar');
+check(format_label_varian('8 cm', '10 cm') === 'Ø 8 cm · T 10 cm', 'Format label varian tanpa duplikasi satuan cm');
+check(format_label_varian('', '30') === 'T 30 cm', 'Format label varian tinggi saja benar');
+check(format_label_varian('Kecil (Ø 8 cm)', '') === 'Kecil (Ø 8 cm)', 'Format label varian teks bebas tetap utuh');
+
+$ringkasVarTest = ringkas_varian_produk([
+    ['label' => 'Ø 8 cm', 'diameter_cm' => '8', 'tinggi_cm' => '10', 'harga' => 15000, 'stok' => 5],
+    ['label' => 'Ø 10 cm', 'diameter_cm' => '10', 'tinggi_cm' => '12', 'harga' => 25000, 'stok' => 8],
+]);
+check($ringkasVarTest['punya_varian'] === true && $ringkasVarTest['jumlah'] === 2, 'Ringkasan varian mendeteksi 2 ukuran');
+check($ringkasVarTest['harga_min'] === 15000 && $ringkasVarTest['harga_max'] === 25000, 'Ringkasan harga min/max varian benar');
+check($ringkasVarTest['stok_total'] === 13, 'Ringkasan stok total varian benar');
+check($ringkasVarTest['ringkasan_ukuran'] === '2 ukuran · Ø 8 / 10 cm', 'Ringkasan teks ukuran varian benar');
 
 // 4. Normalisasi HP & link WA
 check(normalisasi_no_hp('0812-3456-7890') === '6281234567890', 'Normalisasi HP 08 -> 628');
@@ -228,7 +242,8 @@ check($sql !== false && str_contains($sql, 'estimasi_sampai'), 'Kolom estimasi_s
 check($sql !== false && str_contains($sql, 'jarak_km'), 'Kolom koordinat & jarak_km ada di database.sql');
 check($sql !== false && str_contains($sql, 'ongkir_estimasi'), 'Kolom ongkir_estimasi ada di database.sql');
 check($sql !== false && str_contains($sql, 'stok INT UNSIGNED'), 'Kolom stok produk ada di database.sql');
-check($sql !== false && str_contains($sql, 'tinggi_cm') && str_contains($sql, 'lebar_cm') && str_contains($sql, 'diameter_cm'), 'Kolom dimensi produk ada di database.sql');
+check($sql !== false && str_contains($sql, 'tinggi_cm') && str_contains($sql, 'diameter_cm'), 'Kolom dimensi produk ada di database.sql');
+check($sql !== false && str_contains($sql, 'CREATE TABLE IF NOT EXISTS produk_varian') && str_contains($sql, 'varian_id'), 'Tabel produk_varian & kolom pesanan.varian_id ada di database.sql');
 check(is_file(__DIR__ . '/../assets/img/qris-pak-darno.png'), 'File QRIS resmi tersedia di assets/img/qris-pak-darno.png');
 check(is_file(__DIR__ . '/../assets/img/qris-darno-download.jpg'), 'File kartu QRIS unduhan tersedia di assets/img/qris-darno-download.jpg');
 check($sql !== false && str_contains($sql, 'CREATE TABLE IF NOT EXISTS pengaturan'), 'Tabel pengaturan ongkir tersedia di database.sql');
@@ -276,7 +291,12 @@ unset($_SERVER['HTTP_X_FORWARDED_PROTO'], $_SERVER['HTTP_HOST']);
 $sqlHost = file_get_contents(__DIR__ . '/../database_hosting.sql');
 check($sqlHost !== false, 'database_hosting.sql tersedia');
 check($sqlHost !== false && !preg_match('/^\s*(CREATE\s+DATABASE|USE)\s+/mi', $sqlHost), 'database_hosting.sql bebas statement CREATE DATABASE / USE agar aman di phpMyAdmin shared hosting');
-check($sqlHost !== false && str_contains($sqlHost, "'schema_version', '2026-12-06-v3'"), 'database_hosting.sql sudah menanamkan schema_version terbaru');
+check($sqlHost !== false && str_contains($sqlHost, "'schema_version', '2026-12-08-v4'"), 'database_hosting.sql sudah menanamkan schema_version terbaru');
+check($sqlHost !== false && str_contains($sqlHost, 'CREATE TABLE IF NOT EXISTS produk_varian') && str_contains($sqlHost, 'varian_id'), 'database_hosting.sql memuat tabel produk_varian & kolom varian_id');
+$admProdSrc = file_get_contents(__DIR__ . '/../admin/produk.php');
+check($admProdSrc !== false && !str_contains($admProdSrc, 'name="lebar_cm"') && str_contains($admProdSrc, 'name="varian_diameter[]"'), 'Form admin/produk.php bebas input lebar_cm dan punya editor pilihan ukuran');
+$idxSrc = file_get_contents(__DIR__ . '/../index.php');
+check($idxSrc !== false && str_contains($idxSrc, 'id="d_varian_list"') && str_contains($idxSrc, 'id="m_varian_id"'), 'Storefront index.php memiliki pemilih ukuran varian ala Shopee');
 check($sqlHost !== false && !str_contains($sqlHost, 'INSERT INTO kas') && !str_contains($sqlHost, 'INSERT INTO ulasan'), 'database_hosting.sql bersih dari data dummy kas & ulasan');
 
 $wf = file_get_contents(__DIR__ . '/../.github/workflows/deploy-ftp.yml');

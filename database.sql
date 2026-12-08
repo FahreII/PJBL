@@ -33,11 +33,27 @@ CREATE TABLE IF NOT EXISTS produk (
   dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
+-- 2b. Varian Ukuran Produk (Opsional — multi-ukuran dengan harga & stok masing-masing)
+CREATE TABLE IF NOT EXISTS produk_varian (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  produk_id INT NOT NULL,
+  label VARCHAR(80) NOT NULL,
+  tinggi_cm VARCHAR(30) DEFAULT NULL,
+  diameter_cm VARCHAR(30) DEFAULT NULL,
+  harga INT UNSIGNED NOT NULL DEFAULT 0,
+  stok INT UNSIGNED NOT NULL DEFAULT 0,
+  urutan SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_varian_produk (produk_id, urutan),
+  CONSTRAINT fk_varian_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 -- 3. Pesanan Pelanggan (Khusus Wilayah D.I. Yogyakarta)
 CREATE TABLE IF NOT EXISTS pesanan (
   id INT AUTO_INCREMENT PRIMARY KEY,
   kode_pesanan VARCHAR(30) NOT NULL UNIQUE,
   produk_id INT DEFAULT NULL,
+  varian_id INT DEFAULT NULL,
   tipe_pesanan ENUM('tersedia', 'custom') NOT NULL DEFAULT 'tersedia',
   nama_produk VARCHAR(150) NOT NULL,
   harga_satuan INT UNSIGNED NOT NULL DEFAULT 0,
@@ -63,7 +79,9 @@ CREATE TABLE IF NOT EXISTS pesanan (
   dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_pesanan_status (status),
   INDEX idx_pesanan_dibuat (dibuat_pada),
-  CONSTRAINT fk_pesanan_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE SET NULL
+  INDEX idx_pesanan_varian (varian_id),
+  CONSTRAINT fk_pesanan_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE SET NULL,
+  CONSTRAINT fk_pesanan_varian FOREIGN KEY (varian_id) REFERENCES produk_varian(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 -- 4. Pembukuan Kas (Pemasukan & Pengeluaran)

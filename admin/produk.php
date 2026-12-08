@@ -16,8 +16,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $id = (int) ($_POST['id'] ?? 0);
         $stokBaru = max(0, (int) ($_POST['stok'] ?? 0));
         if ($id > 0) {
-            $pdo->prepare("UPDATE produk SET stok = ? WHERE id = ? AND kategori = 'tersedia'")->execute([$stokBaru, $id]);
-            set_flash('success', 'Stok diperbarui', 'Stok produk kini ' . $stokBaru . '.');
+            $cekVar = $pdo->prepare('SELECT COUNT(*) FROM produk_varian WHERE produk_id = ?');
+            $cekVar->execute([$id]);
+            if ((int) $cekVar->fetchColumn() > 0) {
+                set_flash('info', 'Produk punya pilihan ukuran', 'Atur stok per ukuran melalui tombol Edit produk.');
+            } else {
+                $pdo->prepare("UPDATE produk SET stok = ? WHERE id = ? AND kategori = 'tersedia'")->execute([$stokBaru, $id]);
+                set_flash('success', 'Stok diperbarui', 'Stok produk kini ' . $stokBaru . '.');
+            }
         }
         header('Location: produk.php');
         exit;
@@ -31,7 +37,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $satuan = trim((string) ($_POST['satuan'] ?? 'pcs')) ?: 'pcs';
         $stok = $kategori === 'custom' ? 0 : max(0, (int) ($_POST['stok'] ?? 0));
         $tinggiCm = mb_substr(trim((string) ($_POST['tinggi_cm'] ?? '')), 0, 30);
-        $lebarCm = mb_substr(trim((string) ($_POST['lebar_cm'] ?? '')), 0, 30);
         $diameterCm = mb_substr(trim((string) ($_POST['diameter_cm'] ?? '')), 0, 30);
         $deskripsi = trim((string) ($_POST['deskripsi'] ?? ''));
         $aktif = isset($_POST['aktif']) ? 1 : 0;
@@ -42,6 +47,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
+        // Parse opsi ukuran (varian) bila ditambahkan
+        $vIds = is_array($_POST['varian_id'] ?? null) ? $_POST['varian_id'] : [];
+        $vDiams = is_array($_POST['varian_diameter'] ?? null) ? $_POST['varian_diameter'] : [];
+        $vTinggis = is_array($_POST['varian_tinggi'] ?? null) ? $_POST['varian_tinggi'] : [];
+        $vHargas = is_array($_POST['varian_harga'] ?? null) ? $_POST['varian_harga'] : [];
+        $vStoks = is_array($_POST['varian_stok'] ?? null) ? $_POST['varian_stok'] : [];
+        $jumlahBarisVar = min(25, max(count($vIds), count($vDiams), count($vTinggis), count($vHargas), count($vStoks)));
+
+        $varianInput = [];
+        for ($i = 0; $i < $jumlahBarisVar; $i++) {
+            $vId = max(0, (int) ($vIds[$i] ?? 0));
+            $vDiam = mb_substr(trim((string) ($vDiams[$i] ?? '')), 0, 30);
+            $vTinggi = mb_substr(trim((string) ($vTinggis[$i] ?? '')), 0, 30);
+            $vHargaRaw = trim((string) ($vHargas[$i] ?? ''));
+            $vHarga = max(0, (int) (preg_replace('/[^0-9]/', '', $vHargaRaw) ?? '0'));
+            $vStokRaw = trim((string) ($vStoks[$i] ?? ''));
+            $vStok = $kategori === 'custom' ? 0 : max(0, (int) $vStokRaw);
+
+            if ($vDiam === '' && $vTinggi === '' && $vHargaRaw === '') {
+                continue;
+            }
+            $vLabel = format_label_varian($vDiam, $vTinggi);
+            if ($vLabel === '') {
+                set_flash('error', 'Ukuran varian belum lengkap', 'Isi Diameter atau Tinggi pada setiap pilihan ukuran yang ditambahkan.');
+                header('Location: produk.php');
+                exit;
+            }
+            $varianInput[] = [
+                'id'          => $vId,
+                'label'       => $vLabel,
+                'tinggi_cm'   => $vTinggi,
+                'diameter_cm' => $vDiam,
+                'harga'       => $vHarga,
+                'stok'        => $vStok,
+            ];
+        }
+
+        if (!empty($varianInput)) {
+            $ringkasVar = ringkas_varian_produk($varianInput);
+            $harga = $ringkasVar['harga_min'];
+            $stok = $kategori === 'custom' ? 0 : $ringkasVar['stok_total'];
+            $tinggiCm = $ringkasVar['ringkasan_tinggi'];
+            $diameterCm = $ringkasVar['ringkasan_diameter'];
+        }
+
         $upload = simpan_foto_upload($_FILES['foto'] ?? []);
         if (!$upload['ok']) {
             set_flash('error', 'Upload gagal', (string) $upload['error']);
@@ -49,36 +99,104 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        if ($id > 0) {
-            $stmtLama = $pdo->prepare('SELECT foto FROM produk WHERE id = ?');
-            $stmtLama->execute([$id]);
-            $fotoLama = $stmtLama->fetchColumn();
-            $fotoBaru = $upload['path'] ?: ($fotoLama ?: null);
+        $fotoLamaUntukHapus = null;
+        $pdo->beginTransaction();
+        try {
+            if ($id > 0) {
+                $stmtLama = $pdo->prepare('SELECT foto FROM produk WHERE id = ?');
+                $stmtLama->execute([$id]);
+                $fotoLama = $stmtLama->fetchColumn();
+                $fotoBaru = $upload['path'] ?: ($fotoLama ?: null);
 
-            $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, stok = ?, tinggi_cm = ?, lebar_cm = ?, diameter_cm = ?, deskripsi = ?, foto = ?, aktif = ? WHERE id = ?')
-                ->execute([
-                    $nama, $kategori, $harga, $satuan, $stok,
-                    $tinggiCm !== '' ? $tinggiCm : null,
-                    $lebarCm !== '' ? $lebarCm : null,
-                    $diameterCm !== '' ? $diameterCm : null,
-                    $deskripsi, $fotoBaru, $aktif, $id,
-                ]);
-
-            if ($upload['path'] && is_string($fotoLama) && str_starts_with($fotoLama, 'uploads/')) {
-                $pathLama = dirname(__DIR__) . '/' . $fotoLama;
-                if (is_file($pathLama)) @unlink($pathLama);
+                $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, stok = ?, tinggi_cm = ?, lebar_cm = NULL, diameter_cm = ?, deskripsi = ?, foto = ?, aktif = ? WHERE id = ?')
+                    ->execute([
+                        $nama, $kategori, $harga, $satuan, $stok,
+                        $tinggiCm !== '' ? $tinggiCm : null,
+                        $diameterCm !== '' ? $diameterCm : null,
+                        $deskripsi, $fotoBaru, $aktif, $id,
+                    ]);
+                $produkIdAktif = $id;
+                if ($upload['path'] && is_string($fotoLama) && str_starts_with($fotoLama, 'uploads/')) {
+                    $fotoLamaUntukHapus = $fotoLama;
+                }
+            } else {
+                $fotoDefault = $kategori === 'custom' ? 'assets/img/tungku-pizza.jpg' : 'assets/img/vas-klasik.jpg';
+                $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto, aktif) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)')
+                    ->execute([
+                        $nama, $kategori, $harga, $satuan, $stok,
+                        $tinggiCm !== '' ? $tinggiCm : null,
+                        $diameterCm !== '' ? $diameterCm : null,
+                        $deskripsi, $upload['path'] ?: $fotoDefault, $aktif,
+                    ]);
+                $produkIdAktif = (int) $pdo->lastInsertId();
             }
+
+            // Sinkronkan produk_varian sambil mempertahankan ID varian lama agar pesanan lama tetap terhubung
+            $stmtExist = $pdo->prepare('SELECT id FROM produk_varian WHERE produk_id = ?');
+            $stmtExist->execute([$produkIdAktif]);
+            $existingIds = array_map('intval', $stmtExist->fetchAll(PDO::FETCH_COLUMN));
+            $keepIds = [];
+
+            $stmtUpdVar = $pdo->prepare('UPDATE produk_varian SET label = ?, tinggi_cm = ?, diameter_cm = ?, harga = ?, stok = ?, urutan = ? WHERE id = ? AND produk_id = ?');
+            $stmtInsVar = $pdo->prepare('INSERT INTO produk_varian (produk_id, label, tinggi_cm, diameter_cm, harga, stok, urutan) VALUES (?, ?, ?, ?, ?, ?, ?)');
+
+            foreach ($varianInput as $idxVar => $v) {
+                if ($v['id'] > 0 && in_array($v['id'], $existingIds, true)) {
+                    $stmtUpdVar->execute([
+                        $v['label'],
+                        $v['tinggi_cm'] !== '' ? $v['tinggi_cm'] : null,
+                        $v['diameter_cm'] !== '' ? $v['diameter_cm'] : null,
+                        $v['harga'],
+                        $v['stok'],
+                        $idxVar,
+                        $v['id'],
+                        $produkIdAktif,
+                    ]);
+                    $keepIds[] = $v['id'];
+                } else {
+                    $stmtInsVar->execute([
+                        $produkIdAktif,
+                        $v['label'],
+                        $v['tinggi_cm'] !== '' ? $v['tinggi_cm'] : null,
+                        $v['diameter_cm'] !== '' ? $v['diameter_cm'] : null,
+                        $v['harga'],
+                        $v['stok'],
+                        $idxVar,
+                    ]);
+                    $keepIds[] = (int) $pdo->lastInsertId();
+                }
+            }
+
+            if (empty($keepIds)) {
+                $pdo->prepare('DELETE FROM produk_varian WHERE produk_id = ?')->execute([$produkIdAktif]);
+            } else {
+                $ph = implode(',', array_fill(0, count($keepIds), '?'));
+                $pdo->prepare("DELETE FROM produk_varian WHERE produk_id = ? AND id NOT IN ({$ph})")
+                    ->execute(array_merge([$produkIdAktif], $keepIds));
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            if ($upload['path']) {
+                $pathBaru = dirname(__DIR__) . '/' . $upload['path'];
+                if (is_file($pathBaru)) @unlink($pathBaru);
+            }
+            set_flash('error', 'Gagal menyimpan produk', 'Terjadi kesalahan saat menyimpan data produk & opsi ukuran.');
+            header('Location: produk.php');
+            exit;
+        }
+
+        if ($fotoLamaUntukHapus !== null) {
+            $pathLama = dirname(__DIR__) . '/' . $fotoLamaUntukHapus;
+            if (is_file($pathLama)) @unlink($pathLama);
+        }
+
+        if ($id > 0) {
             set_flash('success', 'Produk diperbarui', $nama . ' berhasil disimpan.');
         } else {
-            $fotoDefault = $kategori === 'custom' ? 'assets/img/tungku-pizza.jpg' : 'assets/img/vas-klasik.jpg';
-            $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto, aktif) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-                ->execute([
-                    $nama, $kategori, $harga, $satuan, $stok,
-                    $tinggiCm !== '' ? $tinggiCm : null,
-                    $lebarCm !== '' ? $lebarCm : null,
-                    $diameterCm !== '' ? $diameterCm : null,
-                    $deskripsi, $upload['path'] ?: $fotoDefault, $aktif,
-                ]);
             set_flash('success', 'Produk ditambahkan', $nama . ' tampil di katalog.');
         }
 
@@ -105,6 +223,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $daftarProduk = $pdo->query('SELECT * FROM produk ORDER BY kategori ASC, id DESC')->fetchAll();
+$varianMap = ambil_varian_produk_map($pdo, array_map(static fn(array $r): int => (int) $r['id'], $daftarProduk));
 $flash = ambil_flash();
 $csrf = csrf_token();
 $halamanAktif = 'produk';
@@ -152,10 +271,36 @@ $halamanAktif = 'produk';
         <?php
           $foto = path_foto_aman($p['foto']);
           $isCustom = $p['kategori'] === 'custom';
-          $stokVal = (int) ($p['stok'] ?? 0);
+          $varianProduk = $varianMap[(int) $p['id']] ?? [];
+          $ringkasVarian = ringkas_varian_produk($varianProduk);
+          $punyaVarian = $ringkasVarian['punya_varian'];
+          $stokVal = $punyaVarian ? $ringkasVarian['stok_total'] : (int) ($p['stok'] ?? 0);
+          $dimensiTeks = $punyaVarian ? $ringkasVarian['ringkasan_ukuran'] : format_dimensi_produk($p);
+          $hargaTampil = 'Harga sesuai desain';
+          if ($punyaVarian && $ringkasVarian['harga_min'] > 0) {
+              $hargaTampil = $ringkasVarian['harga_max'] > $ringkasVarian['harga_min']
+                  ? rupiah($ringkasVarian['harga_min']) . ' – ' . rupiah($ringkasVarian['harga_max'])
+                  : rupiah($ringkasVarian['harga_min']) . ' / ' . $p['satuan'];
+          } elseif ((int) $p['harga'] > 0) {
+              $hargaTampil = rupiah($p['harga']) . ' / ' . $p['satuan'];
+          }
+          $payloadEdit = json_encode([
+              'id'          => (int) $p['id'],
+              'nama'        => $p['nama'],
+              'kategori'    => $p['kategori'],
+              'harga'       => (int) $p['harga'],
+              'satuan'      => $p['satuan'],
+              'stok'        => $stokVal,
+              'tinggi_cm'   => (string) ($p['tinggi_cm'] ?? ''),
+              'diameter_cm' => (string) ($p['diameter_cm'] ?? ''),
+              'deskripsi'   => $p['deskripsi'],
+              'foto'        => '../' . $foto,
+              'aktif'       => (int) $p['aktif'],
+              'varian'      => $varianProduk,
+          ], JSON_HEX_APOS | JSON_HEX_QUOT);
         ?>
         <article class="card-prod ui-card ui-card-hover overflow-hidden flex flex-col"
-                 data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['kategori'])) ?>">
+                 data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['kategori'] . ' ' . $dimensiTeks)) ?>">
           <div class="photo-frame aspect-square relative">
             <img src="../<?= e($foto) ?>" alt="<?= e($p['nama']) ?>" class="w-full h-full object-cover">
             <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
@@ -182,7 +327,6 @@ $halamanAktif = 'produk';
 
           <div class="p-2.5 sm:p-4 flex flex-col flex-1 gap-1.5 sm:gap-2">
             <h2 class="font-bold text-slate-900 text-xs sm:text-sm leading-snug line-clamp-2"><?= e($p['nama']) ?></h2>
-            <?php $dimensiTeks = format_dimensi_produk($p); ?>
             <?php if ($dimensiTeks !== ''): ?>
               <p class="text-[10px] sm:text-[11px] font-semibold text-slate-600 bg-slate-100 rounded-md px-2 py-0.5 truncate max-w-full tabular" title="<?= e($dimensiTeks) ?>">
                 <?= e($dimensiTeks) ?>
@@ -192,32 +336,25 @@ $halamanAktif = 'produk';
 
             <div class="pt-2 sm:pt-3 mt-auto border-t border-slate-100 space-y-2">
               <p class="tabular font-bold text-[#C2410C] text-xs sm:text-sm truncate">
-                <?= (int) $p['harga'] > 0 ? rupiah($p['harga']) . ' / ' . e($p['satuan']) : 'Harga sesuai desain' ?>
+                <?= e($hargaTampil) ?>
               </p>
 
               <div class="flex flex-wrap items-center gap-1">
-                <?php if (!$isCustom): ?>
+                <?php if (!$isCustom && !$punyaVarian): ?>
                   <button type="button"
                           onclick='aturStokCepat(<?= (int) $p["id"] ?>, <?= $stokVal ?>, <?= json_encode($p["nama"], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
                           class="btn btn-neutral btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
                     Stok
                   </button>
+                <?php elseif ($punyaVarian): ?>
+                  <button type="button"
+                          onclick='bukaModalProduk(<?= $payloadEdit ?>, true)'
+                          class="btn btn-neutral btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
+                    Ukuran
+                  </button>
                 <?php endif; ?>
                 <button type="button"
-                        onclick='bukaModalProduk(<?= json_encode([
-                            "id"          => (int) $p["id"],
-                            "nama"        => $p["nama"],
-                            "kategori"    => $p["kategori"],
-                            "harga"       => (int) $p["harga"],
-                            "satuan"      => $p["satuan"],
-                            "stok"        => $stokVal,
-                            "tinggi_cm"   => (string) ($p["tinggi_cm"] ?? ""),
-                            "lebar_cm"    => (string) ($p["lebar_cm"] ?? ""),
-                            "diameter_cm" => (string) ($p["diameter_cm"] ?? ""),
-                            "deskripsi"   => $p["deskripsi"],
-                            "foto"        => "../" . $foto,
-                            "aktif"       => (int) $p["aktif"],
-                        ], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
+                        onclick='bukaModalProduk(<?= $payloadEdit ?>)'
                         class="btn btn-outline btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
                   Edit
                 </button>
@@ -271,31 +408,42 @@ $halamanAktif = 'produk';
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="field-group">
-              <label for="p_harga" class="field-label">Harga (Rp) <span class="font-normal text-slate-400">(0 = custom)</span></label>
-              <input type="text" id="p_harga" name="harga" inputmode="numeric" placeholder="45.000"
-                     oninput="maskRibuan(this)" class="ui-input tabular font-semibold">
+          <div id="bagianTunggal" class="space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="field-group">
+                <label for="p_harga" class="field-label">Harga (Rp) <span class="font-normal text-slate-400">(0 = custom)</span></label>
+                <input type="text" id="p_harga" name="harga" inputmode="numeric" placeholder="45.000"
+                       oninput="maskRibuan(this)" class="ui-input tabular font-semibold">
+              </div>
+              <div id="bungkusStokModal" class="field-group">
+                <label for="p_stok" class="field-label">Stok Tersedia</label>
+                <input type="number" id="p_stok" name="stok" min="0" max="10000" value="10" class="ui-input tabular font-semibold">
+              </div>
             </div>
-            <div id="bungkusStokModal" class="field-group">
-              <label for="p_stok" class="field-label">Stok Tersedia</label>
-              <input type="number" id="p_stok" name="stok" min="0" max="10000" value="10" class="ui-input tabular font-semibold">
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="field-group">
+                <label for="p_tinggi" class="field-label">Tinggi (cm)</label>
+                <input type="text" id="p_tinggi" name="tinggi_cm" maxlength="30" placeholder="30" class="ui-input tabular">
+              </div>
+              <div class="field-group">
+                <label for="p_diameter" class="field-label">Diameter (cm)</label>
+                <input type="text" id="p_diameter" name="diameter_cm" maxlength="30" placeholder="16" class="ui-input tabular">
+              </div>
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-2.5">
-            <div class="field-group">
-              <label for="p_tinggi" class="field-label">Tinggi (cm)</label>
-              <input type="text" id="p_tinggi" name="tinggi_cm" maxlength="30" placeholder="30" class="ui-input tabular">
+          <div id="bagianVarian" class="p-3 sm:p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <p class="field-label">Pilihan Ukuran <span class="font-normal text-slate-400">(opsional)</span></p>
+                <p id="hintVarianMode" class="text-[11px] text-slate-500 mt-0.5">Tambahkan jika produk punya 2+ opsi diameter (mis. 8 &amp; 10 cm).</p>
+              </div>
+              <button type="button" onclick="tambahBarisVarianKlik()" class="btn btn-outline btn-sm px-2.5 py-1.5 text-xs shrink-0">
+                + Tambah Ukuran
+              </button>
             </div>
-            <div class="field-group">
-              <label for="p_lebar" class="field-label">Lebar (cm)</label>
-              <input type="text" id="p_lebar" name="lebar_cm" maxlength="30" placeholder="18" class="ui-input tabular">
-            </div>
-            <div class="field-group">
-              <label for="p_diameter" class="field-label">Diameter (cm)</label>
-              <input type="text" id="p_diameter" name="diameter_cm" maxlength="30" placeholder="16" class="ui-input tabular">
-            </div>
+            <div id="daftarVarianModal" class="space-y-2.5"></div>
           </div>
 
           <div class="field-group">
@@ -338,6 +486,149 @@ $halamanAktif = 'produk';
     function aturInputStok() {
       const isCustom = document.getElementById('p_kategori').value === 'custom';
       document.getElementById('bungkusStokModal').classList.toggle('hidden', isCustom);
+      document.querySelectorAll('#daftarVarianModal .varian-stok-wrap').forEach((el) => {
+        el.classList.toggle('hidden', isCustom);
+      });
+    }
+
+    function formatPreviewVarianJs(diam, tinggi) {
+      const d = (diam || '').trim();
+      const t = (tinggi || '').trim();
+      const tambahCm = (val) => /(cm|mm|m|custom|request)/i.test(val) ? val : (val + ' cm');
+      const bagian = [];
+      if (d) {
+        if (/^Ø/.test(d)) bagian.push(tambahCm(d));
+        else if (/^[0-9]/.test(d)) bagian.push('Ø ' + tambahCm(d));
+        else if (/^(custom|request)/i.test(d)) bagian.push('Ø ' + d);
+        else bagian.push(d);
+      }
+      if (t) {
+        bagian.push(/^T\s/i.test(t) ? tambahCm(t) : ('T ' + tambahCm(t)));
+      }
+      return bagian.join(' · ') || 'Isi diameter / tinggi';
+    }
+
+    function sinkronTampilanVarian() {
+      const daftar = document.getElementById('daftarVarianModal');
+      const items = daftar.querySelectorAll('.varian-item');
+      const punya = items.length > 0;
+      document.getElementById('bagianTunggal').classList.toggle('hidden', punya);
+      document.getElementById('hintVarianMode').textContent = punya
+        ? 'Harga, stok, dan ukuran produk mengikuti daftar di bawah (tampil sebagai pilihan chip di katalog).'
+        : 'Tambahkan jika produk punya 2+ opsi diameter (mis. 8 & 10 cm).';
+
+      items.forEach((item, idx) => {
+        const lbl = item.querySelector('.varian-no');
+        if (lbl) lbl.textContent = 'Opsi #' + (idx + 1);
+      });
+      aturInputStok();
+    }
+
+    function buatKartuVarian(data = {}) {
+      const wrap = document.createElement('div');
+      wrap.className = 'varian-item p-3 rounded-xl bg-white border border-slate-200 space-y-2.5';
+
+      const idVal = Number(data.id || 0);
+      const diamVal = data.diameter_cm || '';
+      const tinggiVal = data.tinggi_cm || '';
+      const hargaNum = Number(data.harga || 0);
+      const hargaStr = hargaNum > 0 ? hargaNum.toLocaleString('id-ID') : (data.harga_str || '');
+      const stokVal = data.stok !== undefined && data.stok !== null ? String(data.stok) : '10';
+
+      wrap.innerHTML = `
+        <input type="hidden" name="varian_id[]" value="${idVal}">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="varian-no badge bg-slate-100 text-slate-700 px-2 py-0.5 text-[10px]">Opsi</span>
+            <span class="varian-preview text-[11px] font-semibold text-[#C2410C] truncate tabular"></span>
+          </div>
+          <button type="button" class="btn-hapus-varian text-xs font-semibold text-rose-600 hover:underline shrink-0 cursor-pointer">Hapus</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div class="field-group">
+            <label class="field-label text-[11px]">Diameter (cm)</label>
+            <input type="text" name="varian_diameter[]" maxlength="30" placeholder="8" class="ui-input py-2 text-xs tabular varian-diam">
+          </div>
+          <div class="field-group">
+            <label class="field-label text-[11px]">Tinggi (cm)</label>
+            <input type="text" name="varian_tinggi[]" maxlength="30" placeholder="10" class="ui-input py-2 text-xs tabular varian-tinggi">
+          </div>
+          <div class="field-group">
+            <label class="field-label text-[11px]">Harga (Rp)</label>
+            <input type="text" name="varian_harga[]" inputmode="numeric" placeholder="25.000" class="ui-input py-2 text-xs tabular font-semibold varian-harga">
+          </div>
+          <div class="field-group varian-stok-wrap">
+            <label class="field-label text-[11px]">Stok</label>
+            <input type="number" name="varian_stok[]" min="0" max="10000" class="ui-input py-2 text-xs tabular font-semibold varian-stok">
+          </div>
+        </div>
+      `;
+
+      const inpDiam = wrap.querySelector('.varian-diam');
+      const inpTinggi = wrap.querySelector('.varian-tinggi');
+      const inpHarga = wrap.querySelector('.varian-harga');
+      const inpStok = wrap.querySelector('.varian-stok');
+      const prevEl = wrap.querySelector('.varian-preview');
+
+      inpDiam.value = diamVal;
+      inpTinggi.value = tinggiVal;
+      inpHarga.value = hargaStr;
+      inpStok.value = stokVal;
+
+      const updatePrev = () => {
+        prevEl.textContent = formatPreviewVarianJs(inpDiam.value, inpTinggi.value);
+      };
+      updatePrev();
+
+      inpDiam.addEventListener('input', updatePrev);
+      inpTinggi.addEventListener('input', updatePrev);
+      inpHarga.addEventListener('input', () => maskRibuan(inpHarga));
+
+      wrap.querySelector('.btn-hapus-varian').addEventListener('click', () => {
+        const daftar = document.getElementById('daftarVarianModal');
+        const sisaSetelah = daftar.querySelectorAll('.varian-item').length - 1;
+        if (sisaSetelah === 0) {
+          document.getElementById('p_diameter').value = inpDiam.value;
+          document.getElementById('p_tinggi').value = inpTinggi.value;
+          document.getElementById('p_harga').value = inpHarga.value;
+          document.getElementById('p_stok').value = inpStok.value || '0';
+        }
+        wrap.remove();
+        sinkronTampilanVarian();
+      });
+
+      return wrap;
+    }
+
+    function tambahBarisVarianKlik() {
+      const daftar = document.getElementById('daftarVarianModal');
+      const jumlahSekarang = daftar.querySelectorAll('.varian-item').length;
+      if (jumlahSekarang >= 25) return;
+
+      if (jumlahSekarang === 0) {
+        const diamAwal = document.getElementById('p_diameter').value.trim();
+        const tinggiAwal = document.getElementById('p_tinggi').value.trim();
+        const hargaAwal = document.getElementById('p_harga').value.trim();
+        const stokAwal = document.getElementById('p_stok').value.trim() || '10';
+
+        if (diamAwal || tinggiAwal || hargaAwal) {
+          daftar.appendChild(buatKartuVarian({
+            diameter_cm: diamAwal,
+            tinggi_cm: tinggiAwal,
+            harga_str: hargaAwal,
+            stok: stokAwal,
+          }));
+        }
+      }
+
+      const baru = buatKartuVarian({ stok: '10' });
+      daftar.appendChild(baru);
+      sinkronTampilanVarian();
+      const inpFokus = baru.querySelector('.varian-diam');
+      if (inpFokus) {
+        baru.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        inpFokus.focus();
+      }
     }
 
     function aturStokCepat(id, stokSekarang, nama) {
@@ -414,7 +705,7 @@ $halamanAktif = 'produk';
       }
     }
 
-    function bukaModalProduk(p = null) {
+    function bukaModalProduk(p = null, fokusVarian = false) {
       const isEdit = Boolean(p);
       document.getElementById('judulModalProduk').textContent = isEdit ? 'Edit Produk' : 'Tambah Produk';
       document.getElementById('btnSubmitProduk').textContent = isEdit ? 'Perbarui Produk' : 'Tambah Produk';
@@ -425,16 +716,26 @@ $halamanAktif = 'produk';
       document.getElementById('p_stok').value = isEdit ? String(p.stok ?? 0) : '10';
       document.getElementById('p_harga').value = isEdit && p.harga > 0 ? Number(p.harga).toLocaleString('id-ID') : '';
       document.getElementById('p_tinggi').value = isEdit ? (p.tinggi_cm || '') : '';
-      document.getElementById('p_lebar').value = isEdit ? (p.lebar_cm || '') : '';
       document.getElementById('p_diameter').value = isEdit ? (p.diameter_cm || '') : '';
       document.getElementById('p_deskripsi').value = isEdit ? p.deskripsi : '';
       document.getElementById('p_aktif').checked = !isEdit || p.aktif === 1;
       document.getElementById('p_preview').src = isEdit ? p.foto : '../assets/img/vas-klasik.jpg';
       document.getElementById('p_foto').value = '';
-      aturInputStok();
+
+      const daftar = document.getElementById('daftarVarianModal');
+      daftar.innerHTML = '';
+      if (isEdit && Array.isArray(p.varian) && p.varian.length > 0) {
+        p.varian.forEach((v) => daftar.appendChild(buatKartuVarian(v)));
+      }
+      sinkronTampilanVarian();
 
       document.getElementById('modalProduk').classList.remove('hidden');
       document.body.style.overflow = 'hidden';
+      if (fokusVarian) {
+        setTimeout(() => {
+          document.getElementById('bagianVarian')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
     }
 
     function tutupModalProduk() {

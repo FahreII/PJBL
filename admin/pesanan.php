@@ -31,6 +31,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $reviewToken = !empty($order['review_token']) ? (string) $order['review_token'] : bin2hex(random_bytes(16));
                 $statusLama = (string) $order['status'];
                 $pid = !empty($order['produk_id']) ? (int) $order['produk_id'] : 0;
+                $vid = !empty($order['varian_id']) ? (int) $order['varian_id'] : 0;
                 $qty = (int) $order['jumlah'];
                 $isTersedia = ($order['tipe_pesanan'] ?? '') === 'tersedia' && $pid > 0 && $qty > 0;
 
@@ -41,15 +42,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     // Kembalikan stok jika pesanan tersedia dibatalkan; kurangi lagi jika batal diaktifkan ulang
                     if ($isTersedia && $statusLama !== 'dibatalkan' && $status === 'dibatalkan') {
-                        $pdo->prepare("UPDATE produk SET stok = stok + ? WHERE id = ? AND kategori = 'tersedia'")->execute([$qty, $pid]);
+                        if ($vid > 0) {
+                            $updVar = $pdo->prepare('UPDATE produk_varian SET stok = stok + ? WHERE id = ? AND produk_id = ?');
+                            $updVar->execute([$qty, $vid, $pid]);
+                            if ($updVar->rowCount() > 0) {
+                                $pdo->prepare('UPDATE produk SET stok = (SELECT COALESCE(SUM(stok), 0) FROM produk_varian WHERE produk_id = ?) WHERE id = ?')
+                                    ->execute([$pid, $pid]);
+                            }
+                        } else {
+                            $pdo->prepare("UPDATE produk SET stok = stok + ? WHERE id = ? AND kategori = 'tersedia'")->execute([$qty, $pid]);
+                        }
                     } elseif ($isTersedia && $statusLama === 'dibatalkan' && $status !== 'dibatalkan') {
-                        $upd = $pdo->prepare("UPDATE produk SET stok = stok - ? WHERE id = ? AND kategori = 'tersedia' AND stok >= ?");
-                        $upd->execute([$qty, $pid, $qty]);
-                        if ($upd->rowCount() === 0) {
-                            $pdo->rollBack();
-                            set_flash('error', 'Stok tidak mencukupi', 'Stok produk saat ini kurang untuk mengaktifkan kembali pesanan ini.');
-                            header('Location: pesanan.php');
-                            exit;
+                        if ($vid > 0) {
+                            $updVar = $pdo->prepare('UPDATE produk_varian SET stok = stok - ? WHERE id = ? AND produk_id = ? AND stok >= ?');
+                            $updVar->execute([$qty, $vid, $pid, $qty]);
+                            if ($updVar->rowCount() === 0) {
+                                $pdo->rollBack();
+                                set_flash('error', 'Stok tidak mencukupi', 'Stok ukuran produk saat ini kurang untuk mengaktifkan kembali pesanan ini.');
+                                header('Location: pesanan.php');
+                                exit;
+                            }
+                            $pdo->prepare('UPDATE produk SET stok = (SELECT COALESCE(SUM(stok), 0) FROM produk_varian WHERE produk_id = ?) WHERE id = ?')
+                                ->execute([$pid, $pid]);
+                        } else {
+                            $upd = $pdo->prepare("UPDATE produk SET stok = stok - ? WHERE id = ? AND kategori = 'tersedia' AND stok >= ?");
+                            $upd->execute([$qty, $pid, $qty]);
+                            if ($upd->rowCount() === 0) {
+                                $pdo->rollBack();
+                                set_flash('error', 'Stok tidak mencukupi', 'Stok produk saat ini kurang untuk mengaktifkan kembali pesanan ini.');
+                                header('Location: pesanan.php');
+                                exit;
+                            }
                         }
                     }
 

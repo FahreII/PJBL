@@ -50,7 +50,7 @@ function pastikan_kolom_ulasan(PDO $pdo): void
     }
     $sudahCek = true;
 
-    $versiTarget = '2026-12-06-v3';
+    $versiTarget = '2026-12-08-v4';
     try {
         $stmtVer = $pdo->prepare("SELECT nilai FROM pengaturan WHERE kunci = 'schema_version' LIMIT 1");
         $stmtVer->execute();
@@ -120,6 +120,28 @@ function pastikan_kolom_ulasan(PDO $pdo): void
     $cek->execute([DB_NAME, 'produk', 'tinggi_cm']);
     if ((int) $cek->fetchColumn() === 0) {
         $pdo->exec('ALTER TABLE produk ADD COLUMN tinggi_cm VARCHAR(30) DEFAULT NULL AFTER stok, ADD COLUMN lebar_cm VARCHAR(30) DEFAULT NULL AFTER tinggi_cm, ADD COLUMN diameter_cm VARCHAR(30) DEFAULT NULL AFTER lebar_cm');
+    }
+
+    // Tabel varian ukuran produk (opsi diameter/tinggi dengan harga & stok masing-masing)
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS produk_varian (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            produk_id INT NOT NULL,
+            label VARCHAR(80) NOT NULL,
+            tinggi_cm VARCHAR(30) DEFAULT NULL,
+            diameter_cm VARCHAR(30) DEFAULT NULL,
+            harga INT UNSIGNED NOT NULL DEFAULT 0,
+            stok INT UNSIGNED NOT NULL DEFAULT 0,
+            urutan SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+            dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_varian_produk (produk_id, urutan),
+            CONSTRAINT fk_varian_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
+
+    $cek->execute([DB_NAME, 'pesanan', 'varian_id']);
+    if ((int) $cek->fetchColumn() === 0) {
+        $pdo->exec('ALTER TABLE pesanan ADD COLUMN varian_id INT DEFAULT NULL AFTER produk_id, ADD INDEX idx_pesanan_varian (varian_id)');
     }
 
     // Lengkapi dimensi bawaan untuk 5 produk contoh lama yang kolom ukurannya masih kosong (NULL)

@@ -352,7 +352,6 @@ function format_dimensi_produk(array $p): string
     $bagian = [];
     $kolom = [
         'tinggi_cm'   => 'T',
-        'lebar_cm'    => 'L',
         'diameter_cm' => 'Ø',
     ];
     foreach ($kolom as $key => $label) {
@@ -364,6 +363,171 @@ function format_dimensi_produk(array $p): string
         $bagian[] = $label . ' ' . $val . ($sudahSatuan ? '' : ' cm');
     }
     return implode(' · ', $bagian);
+}
+
+/**
+ * Membentuk label chip ukuran varian (mis. "Ø 8 cm" atau "Ø 8 cm · T 10 cm").
+ */
+function format_label_varian(?string $diameterCm, ?string $tinggiCm = null, ?string $labelManual = null): string
+{
+    $manual = trim((string) ($labelManual ?? ''));
+    if ($manual !== '') {
+        return mb_substr($manual, 0, 80);
+    }
+
+    $d = trim((string) ($diameterCm ?? ''));
+    $t = trim((string) ($tinggiCm ?? ''));
+    $bagian = [];
+
+    $tambahSatuan = static function (string $val): string {
+        $sudah = preg_match('/(cm|mm|m|custom|request)/i', $val) === 1;
+        return $val . ($sudah ? '' : ' cm');
+    };
+
+    if ($d !== '') {
+        if (preg_match('/^Ø/u', $d) === 1) {
+            $bagian[] = $tambahSatuan($d);
+        } elseif (preg_match('/^[0-9]/', $d) === 1) {
+            $bagian[] = 'Ø ' . $tambahSatuan($d);
+        } elseif (preg_match('/^(custom|request)/i', $d) === 1) {
+            $bagian[] = 'Ø ' . $d;
+        } else {
+            $bagian[] = $d;
+        }
+    }
+
+    if ($t !== '') {
+        if (preg_match('/^T\s/i', $t) === 1) {
+            $bagian[] = $tambahSatuan($t);
+        } else {
+            $bagian[] = 'T ' . $tambahSatuan($t);
+        }
+    }
+
+    return mb_substr(implode(' · ', $bagian), 0, 80);
+}
+
+/**
+ * Mengambil peta daftar varian terurut berdasarkan produk_id.
+ *
+ * @param int[] $produkIds
+ * @return array<int, array<int, array<string, mixed>>>
+ */
+function ambil_varian_produk_map(PDO $pdo, array $produkIds = []): array
+{
+    try {
+        if (!empty($produkIds)) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $produkIds), static fn(int $x): bool => $x > 0)));
+            if (empty($ids)) {
+                return [];
+            }
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $pdo->prepare("SELECT id, produk_id, label, tinggi_cm, diameter_cm, harga, stok, urutan FROM produk_varian WHERE produk_id IN ({$placeholders}) ORDER BY urutan ASC, id ASC");
+            $stmt->execute($ids);
+            $rows = $stmt->fetchAll();
+        } else {
+            $rows = $pdo->query('SELECT id, produk_id, label, tinggi_cm, diameter_cm, harga, stok, urutan FROM produk_varian ORDER BY produk_id ASC, urutan ASC, id ASC')->fetchAll();
+        }
+    } catch (Throwable $e) {
+        return [];
+    }
+
+    $map = [];
+    foreach ($rows as $r) {
+        $pid = (int) $r['produk_id'];
+        $map[$pid][] = [
+            'id'          => (int) $r['id'],
+            'produk_id'   => $pid,
+            'label'       => (string) $r['label'],
+            'tinggi_cm'   => (string) ($r['tinggi_cm'] ?? ''),
+            'diameter_cm' => (string) ($r['diameter_cm'] ?? ''),
+            'harga'       => (int) $r['harga'],
+            'stok'        => (int) $r['stok'],
+            'urutan'      => (int) $r['urutan'],
+        ];
+    }
+    return $map;
+}
+
+/**
+ * Menghitung ringkasan harga, stok total, dan teks ukuran dari daftar varian produk.
+ */
+function ringkas_varian_produk(array $varianList): array
+{
+    $jumlah = count($varianList);
+    if ($jumlah === 0) {
+        return [
+            'punya_varian'       => false,
+            'jumlah'             => 0,
+            'harga_min'          => 0,
+            'harga_max'          => 0,
+            'stok_total'         => 0,
+            'ringkasan_ukuran'   => '',
+            'ringkasan_diameter' => '',
+            'ringkasan_tinggi'   => '',
+        ];
+    }
+
+    $hargaPositif = [];
+    $stokTotal = 0;
+    $diamList = [];
+    $tinggiList = [];
+    $labelList = [];
+
+    foreach ($varianList as $v) {
+        $h = max(0, (int) ($v['harga'] ?? 0));
+        if ($h > 0) {
+            $hargaPositif[] = $h;
+        }
+        $stokTotal += max(0, (int) ($v['stok'] ?? 0));
+
+        $d = trim((string) ($v['diameter_cm'] ?? ''));
+        $t = trim((string) ($v['tinggi_cm'] ?? ''));
+        $lbl = trim((string) ($v['label'] ?? ''));
+
+        if ($d !== '' && !in_array($d, $diamList, true)) {
+            $diamList[] = $d;
+        }
+        if ($t !== '' && !in_array($t, $tinggiList, true)) {
+            $tinggiList[] = $t;
+        }
+        if ($lbl !== '' && !in_array($lbl, $labelList, true)) {
+            $labelList[] = $lbl;
+        }
+    }
+
+    $hargaMin = !empty($hargaPositif) ? min($hargaPositif) : 0;
+    $hargaMax = !empty($hargaPositif) ? max($hargaPositif) : 0;
+
+    $ringkasanDiameter = !empty($diamList) ? mb_substr(implode(' / ', $diamList), 0, 30) : '';
+    $ringkasanTinggi = !empty($tinggiList) ? mb_substr(implode(' / ', $tinggiList), 0, 30) : '';
+
+    if (!empty($diamList)) {
+        $semuaAngka = true;
+        foreach ($diamList as $dv) {
+            if (preg_match('/^[0-9.,-]+$/', $dv) !== 1) {
+                $semuaAngka = false;
+                break;
+            }
+        }
+        $teksDiam = $semuaAngka
+            ? 'Ø ' . implode(' / ', $diamList) . ' cm'
+            : implode(' · ', array_slice($labelList, 0, 3));
+        $ringkasanUkuran = $jumlah . ' ukuran · ' . $teksDiam;
+    } else {
+        $ringkasanUkuran = $jumlah . ' ukuran · ' . implode(' · ', array_slice($labelList, 0, 3));
+    }
+
+    return [
+        'punya_varian'       => true,
+        'jumlah'             => $jumlah,
+        'harga_min'          => $hargaMin,
+        'harga_max'          => $hargaMax,
+        'stok_total'         => $stokTotal,
+        'ringkasan_ukuran'   => $ringkasanUkuran,
+        'ringkasan_diameter' => $ringkasanDiameter,
+        'ringkasan_tinggi'   => $ringkasanTinggi,
+    ];
 }
 
 function sumber_kas_kode(array $row): string
