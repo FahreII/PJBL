@@ -311,7 +311,7 @@ $csrf = csrf_token();
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
 </head>
 <body>
 
@@ -424,18 +424,18 @@ $csrf = csrf_token();
     </div>
 
     <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-14 sm:pt-8 sm:pb-20 lg:py-24">
-      <div class="lg:w-[52%] lg:pr-10">
+      <div class="lg:w-[46%] lg:pr-10">
         <p class="eyebrow">Tentang Kami</p>
         <h2 class="font-display text-3xl sm:text-[42px] font-semibold tracking-tight text-[#1C1917] leading-[1.12] mt-2">
           Gerabah Tradisional<br>Sejak 2006
         </h2>
         <div class="mt-4 h-[3px] w-14 rounded-full bg-[#B83D12]"></div>
 
-        <p class="mt-6 text-sm sm:text-[15.5px] text-[#44403C] leading-relaxed max-w-lg">
+        <p class="mt-6 text-sm sm:text-[15.5px] text-[#44403C] leading-relaxed max-w-md">
           <strong><?= e(UMKM_NAMA) ?></strong> memproduksi gerabah tanah liat di <?= e(UMKM_LOKASI) ?> sejak 2006. Kami tetap mempertahankan pembuatan manual tradisional hingga proses pembakaran agar setiap produk kuat dan kokoh — telah dipercaya hingga pengiriman luar negeri dengan standar packing ekstra aman.
         </p>
 
-        <dl class="mt-7 pt-6 border-t border-[#DFD5C8] grid grid-cols-3 gap-3 sm:gap-5 max-w-lg">
+        <dl class="mt-7 pt-6 border-t border-[#DFD5C8] grid grid-cols-3 gap-3 sm:gap-5 max-w-md">
           <div>
             <dt class="font-display text-base sm:text-xl font-semibold text-[#1C1917] leading-tight tabular">2006</dt>
             <dd class="mt-1 text-[11px] sm:text-xs text-[#6B625A] leading-snug">Mulai produksi</dd>

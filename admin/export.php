@@ -84,7 +84,7 @@ if ($format === 'csv') {
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-  <link rel="stylesheet" href="../assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css', '../')) ?>">
 </head>
 <body class="bg-white text-stone-900 p-6 sm:p-10 max-w-4xl mx-auto">
 

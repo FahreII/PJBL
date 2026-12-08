@@ -31,6 +31,20 @@ function permintaan_https(): bool
     return $proto === 'https';
 }
 
+/**
+ * Mengembalikan URL aset statis dengan versi filemtime + filesize agar cache browser otomatis diperbarui saat deploy.
+ */
+function url_aset(string $pathRelatif, string $prefix = ''): string
+{
+    $bersih = ltrim($pathRelatif, '/');
+    $fullPath = dirname(__DIR__) . '/' . $bersih;
+    $st = @stat($fullPath);
+    if (is_array($st)) {
+        return $prefix . $bersih . '?v=' . dechex((int) $st['mtime']) . '-' . dechex((int) $st['size']);
+    }
+    return $prefix . $bersih;
+}
+
 function mulai_sesi(): void
 {
     kirim_header_keamanan(false);

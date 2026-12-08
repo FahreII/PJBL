@@ -144,7 +144,7 @@ $halamanAktif = 'kas';
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-  <link rel="stylesheet" href="../assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css', '../')) ?>">
 </head>
 <body class="admin-body">
 

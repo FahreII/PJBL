@@ -72,7 +72,7 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <?php endif; ?>
-  <link rel="stylesheet" href="assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
 </head>
 <body class="admin-body min-h-screen flex items-center justify-center p-3.5 sm:p-6">
   <main class="w-full max-w-lg ui-card overflow-hidden">

@@ -58,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-  <link rel="stylesheet" href="assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
   <style>
     .login-shell {
       background: radial-gradient(circle at 18% 20%, rgba(194, 65, 12, 0.08), transparent 45%), #F4F1EC;

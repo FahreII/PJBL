@@ -297,6 +297,9 @@ $admProdSrc = file_get_contents(__DIR__ . '/../admin/produk.php');
 check($admProdSrc !== false && !str_contains($admProdSrc, 'name="lebar_cm"') && str_contains($admProdSrc, 'name="varian_diameter[]"'), 'Form admin/produk.php bebas input lebar_cm dan punya editor pilihan ukuran');
 $idxSrc = file_get_contents(__DIR__ . '/../index.php');
 check($idxSrc !== false && str_contains($idxSrc, 'id="d_varian_list"') && str_contains($idxSrc, 'id="m_varian_id"'), 'Storefront index.php memiliki pemilih ukuran varian ala Shopee');
+check(preg_match('/^assets\/app\.css\?v=[0-9a-f]+-[0-9a-f]+$/', url_aset('assets/app.css')) === 1, 'url_aset() menghasilkan cache-busting ?v= berbasis filemtime dan filesize');
+check(preg_match('/^\.\.\/assets\/app\.css\?v=[0-9a-f]+-[0-9a-f]+$/', url_aset('assets/app.css', '../')) === 1, 'url_aset() mendukung prefix direktori admin (../)');
+check($idxSrc !== false && str_contains($idxSrc, "url_aset('assets/app.css')"), 'index.php memuat app.css dengan cache-busting otomatis');
 check($sqlHost !== false && !str_contains($sqlHost, 'INSERT INTO kas') && !str_contains($sqlHost, 'INSERT INTO ulasan'), 'database_hosting.sql bersih dari data dummy kas & ulasan');
 
 $wf = file_get_contents(__DIR__ . '/../.github/workflows/deploy-ftp.yml');

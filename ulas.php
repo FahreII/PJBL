@@ -61,7 +61,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-  <link rel="stylesheet" href="assets/app.css">
+  <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
 </head>
 <body class="admin-body min-h-screen flex items-center justify-center p-3.5 sm:p-5">
   <div class="w-full max-w-md ui-card p-5 sm:p-8 space-y-5">
