@@ -730,8 +730,8 @@ $csrf = csrf_token();
             <span id="d_stok_badge" class="badge bg-emerald-600 text-white shadow-xs tabular"></span>
           </div>
           <button type="button" onclick="tutupDetailProduk()" aria-label="Tutup detail produk"
-                  class="w-9 h-9 rounded-full bg-black/50 text-white hover:bg-black/70 flex items-center justify-center text-lg cursor-pointer transition backdrop-blur-xs">
-            &times;
+                  class="w-9 h-9 rounded-full bg-black/50 text-white hover:bg-black/70 flex items-center justify-center cursor-pointer transition backdrop-blur-xs">
+            <svg class="w-[18px] h-[18px] block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
       </div>
@@ -795,7 +795,7 @@ $csrf = csrf_token();
           </div>
           <button type="button" onclick="tutupModal()" aria-label="Tutup modal"
                   class="w-8 h-8 rounded-full bg-white/15 text-white/85 hover:bg-white/25 hover:text-white flex items-center justify-center cursor-pointer transition shrink-0">
-            &times;
+            <svg class="w-4 h-4 block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
 

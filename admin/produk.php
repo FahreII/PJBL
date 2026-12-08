@@ -379,7 +379,7 @@ $halamanAktif = 'produk';
         <h2 id="judulModalProduk" class="text-lg font-bold text-slate-900">Tambah Produk</h2>
         <button type="button" onclick="tutupModalProduk()" aria-label="Tutup"
                 class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center cursor-pointer">
-          &times;
+          <svg class="w-4 h-4 block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
