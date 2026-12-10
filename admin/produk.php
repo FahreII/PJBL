@@ -12,6 +12,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     wajib_csrf();
     $aksi = (string) ($_POST['aksi'] ?? '');
 
+    if ($aksi === 'toggle_sold') {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id > 0) {
+            $stmt = $pdo->prepare('SELECT nama, is_sold FROM produk WHERE id = ? LIMIT 1');
+            $stmt->execute([$id]);
+            $row = $stmt->fetch();
+            if ($row) {
+                $statusBaru = (int) ($row['is_sold'] ?? 0) === 1 ? 0 : 1;
+                $pdo->prepare('UPDATE produk SET is_sold = ? WHERE id = ?')->execute([$statusBaru, $id]);
+                if ($statusBaru === 1) {
+                    set_flash('success', 'Ditandai SOLD', $row['nama'] . ' kini bertanda SOLD di katalog (data stok tetap aman).');
+                } else {
+                    set_flash('success', 'Status SOLD dibuka', $row['nama'] . ' kembali tersedia untuk dipesan.');
+                }
+            }
+        }
+        header('Location: produk.php');
+        exit;
+    }
+
+    if ($aksi === 'toggle_arsip') {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id > 0) {
+            $stmt = $pdo->prepare('SELECT nama, aktif FROM produk WHERE id = ? LIMIT 1');
+            $stmt->execute([$id]);
+            $row = $stmt->fetch();
+            if ($row) {
+                $aktifBaru = (int) ($row['aktif'] ?? 1) === 1 ? 0 : 1;
+                $pdo->prepare('UPDATE produk SET aktif = ? WHERE id = ?')->execute([$aktifBaru, $id]);
+                if ($aktifBaru === 0) {
+                    set_flash('success', 'Produk diarsipkan', $row['nama'] . ' disembunyikan dari katalog publik dan bisa diaktifkan lagi kapan saja.');
+                } else {
+                    set_flash('success', 'Produk diaktifkan kembali', $row['nama'] . ' kini tampil lagi di katalog publik.');
+                }
+            }
+        }
+        header('Location: produk.php');
+        exit;
+    }
+
     if ($aksi === 'ubah_stok') {
         $id = (int) ($_POST['id'] ?? 0);
         $stokBaru = max(0, (int) ($_POST['stok'] ?? 0));
@@ -40,6 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $diameterCm = mb_substr(trim((string) ($_POST['diameter_cm'] ?? '')), 0, 30);
         $deskripsi = trim((string) ($_POST['deskripsi'] ?? ''));
         $aktif = isset($_POST['aktif']) ? 1 : 0;
+        $isSold = isset($_POST['is_sold']) ? 1 : 0;
 
         if (mb_strlen($nama) < 2 || mb_strlen($deskripsi) < 5) {
             set_flash('error', 'Data belum lengkap', 'Nama produk dan deskripsi wajib diisi.');
@@ -99,7 +140,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
+        // Proses foto tambahan galeri (maks. 4 foto tambahan + 1 foto utama = maks. 5 foto/produk)
+        $hapusGaleriIds = array_values(array_unique(array_filter(
+            array_map('intval', is_array($_POST['hapus_foto_galeri'] ?? null) ? $_POST['hapus_foto_galeri'] : []),
+            static fn(int $x): bool => $x > 0
+        )));
+        $jumlahGaleriSisa = 0;
+        if ($id > 0) {
+            $stmtCurGal = $pdo->prepare('SELECT id FROM produk_foto WHERE produk_id = ?');
+            $stmtCurGal->execute([$id]);
+            $idsCurGal = array_map('intval', $stmtCurGal->fetchAll(PDO::FETCH_COLUMN));
+            $jumlahGaleriSisa = count(array_diff($idsCurGal, $hapusGaleriIds));
+        }
+        $sisaSlotGaleri = max(0, 4 - $jumlahGaleriSisa);
+        $fileGaleriList = normalisasi_multi_upload($_FILES['foto_galeri'] ?? []);
+        $galeriBaruPaths = [];
+        foreach (array_slice($fileGaleriList, 0, $sisaSlotGaleri) as $fileSatu) {
+            $upGal = simpan_foto_upload($fileSatu, 'galeri');
+            if (!$upGal['ok']) {
+                if ($upload['path']) {
+                    $pDel = dirname(__DIR__) . '/' . $upload['path'];
+                    if (is_file($pDel)) @unlink($pDel);
+                }
+                foreach ($galeriBaruPaths as $gp) {
+                    $pDel = dirname(__DIR__) . '/' . $gp;
+                    if (is_file($pDel)) @unlink($pDel);
+                }
+                set_flash('error', 'Upload galeri gagal', (string) $upGal['error']);
+                header('Location: produk.php');
+                exit;
+            }
+            if ($upGal['path'] !== null) {
+                $galeriBaruPaths[] = $upGal['path'];
+            }
+        }
+
         $fotoLamaUntukHapus = null;
+        $galeriLamaUntukHapus = [];
         $pdo->beginTransaction();
         try {
             if ($id > 0) {
@@ -108,12 +185,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $fotoLama = $stmtLama->fetchColumn();
                 $fotoBaru = $upload['path'] ?: ($fotoLama ?: null);
 
-                $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, stok = ?, tinggi_cm = ?, lebar_cm = NULL, diameter_cm = ?, deskripsi = ?, foto = ?, aktif = ? WHERE id = ?')
+                $pdo->prepare('UPDATE produk SET nama = ?, kategori = ?, harga = ?, satuan = ?, stok = ?, tinggi_cm = ?, lebar_cm = NULL, diameter_cm = ?, deskripsi = ?, foto = ?, aktif = ?, is_sold = ? WHERE id = ?')
                     ->execute([
                         $nama, $kategori, $harga, $satuan, $stok,
                         $tinggiCm !== '' ? $tinggiCm : null,
                         $diameterCm !== '' ? $diameterCm : null,
-                        $deskripsi, $fotoBaru, $aktif, $id,
+                        $deskripsi, $fotoBaru, $aktif, $isSold, $id,
                     ]);
                 $produkIdAktif = $id;
                 if ($upload['path'] && is_string($fotoLama) && str_starts_with($fotoLama, 'uploads/')) {
@@ -121,14 +198,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             } else {
                 $fotoDefault = $kategori === 'custom' ? 'assets/img/tungku-pizza.jpg' : 'assets/img/vas-klasik.jpg';
-                $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto, aktif) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)')
+                $pdo->prepare('INSERT INTO produk (nama, kategori, harga, satuan, stok, tinggi_cm, lebar_cm, diameter_cm, deskripsi, foto, aktif, is_sold) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)')
                     ->execute([
                         $nama, $kategori, $harga, $satuan, $stok,
                         $tinggiCm !== '' ? $tinggiCm : null,
                         $diameterCm !== '' ? $diameterCm : null,
-                        $deskripsi, $upload['path'] ?: $fotoDefault, $aktif,
+                        $deskripsi, $upload['path'] ?: $fotoDefault, $aktif, $isSold,
                     ]);
                 $produkIdAktif = (int) $pdo->lastInsertId();
+            }
+
+            // Sinkronkan produk_foto (hapus foto galeri yang dipilih & simpan foto tambahan baru)
+            if ($id > 0 && !empty($hapusGaleriIds)) {
+                $phDel = implode(',', array_fill(0, count($hapusGaleriIds), '?'));
+                $stmtPaths = $pdo->prepare("SELECT path FROM produk_foto WHERE produk_id = ? AND id IN ({$phDel})");
+                $stmtPaths->execute(array_merge([$produkIdAktif], $hapusGaleriIds));
+                foreach ($stmtPaths->fetchAll(PDO::FETCH_COLUMN) as $oldGalPath) {
+                    if (is_string($oldGalPath) && str_starts_with($oldGalPath, 'uploads/')) {
+                        $galeriLamaUntukHapus[] = $oldGalPath;
+                    }
+                }
+                $pdo->prepare("DELETE FROM produk_foto WHERE produk_id = ? AND id IN ({$phDel})")
+                    ->execute(array_merge([$produkIdAktif], $hapusGaleriIds));
+            }
+            if (!empty($galeriBaruPaths)) {
+                $stmtMaxUrut = $pdo->prepare('SELECT COALESCE(MAX(urutan), -1) FROM produk_foto WHERE produk_id = ?');
+                $stmtMaxUrut->execute([$produkIdAktif]);
+                $urutMulai = (int) $stmtMaxUrut->fetchColumn() + 1;
+                $stmtInsGal = $pdo->prepare('INSERT INTO produk_foto (produk_id, path, urutan) VALUES (?, ?, ?)');
+                foreach ($galeriBaruPaths as $idxG => $gPath) {
+                    $stmtInsGal->execute([$produkIdAktif, $gPath, $urutMulai + $idxG]);
+                }
             }
 
             // Sinkronkan produk_varian sambil mempertahankan ID varian lama agar pesanan lama tetap terhubung
@@ -184,7 +284,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pathBaru = dirname(__DIR__) . '/' . $upload['path'];
                 if (is_file($pathBaru)) @unlink($pathBaru);
             }
-            set_flash('error', 'Gagal menyimpan produk', 'Terjadi kesalahan saat menyimpan data produk & opsi ukuran.');
+            foreach ($galeriBaruPaths as $gp) {
+                $pDel = dirname(__DIR__) . '/' . $gp;
+                if (is_file($pDel)) @unlink($pDel);
+            }
+            set_flash('error', 'Gagal menyimpan produk', 'Terjadi kesalahan saat menyimpan data produk, galeri foto, & opsi ukuran.');
             header('Location: produk.php');
             exit;
         }
@@ -192,6 +296,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($fotoLamaUntukHapus !== null) {
             $pathLama = dirname(__DIR__) . '/' . $fotoLamaUntukHapus;
             if (is_file($pathLama)) @unlink($pathLama);
+        }
+        foreach ($galeriLamaUntukHapus as $gpLama) {
+            $pathGalLama = dirname(__DIR__) . '/' . $gpLama;
+            if (is_file($pathGalLama)) @unlink($pathGalLama);
         }
 
         if ($id > 0) {
@@ -210,10 +318,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $pdo->prepare('SELECT foto FROM produk WHERE id = ?');
             $stmt->execute([$id]);
             $foto = $stmt->fetchColumn();
+            $stmtGalDel = $pdo->prepare('SELECT path FROM produk_foto WHERE produk_id = ?');
+            $stmtGalDel->execute([$id]);
+            $galPathsDel = $stmtGalDel->fetchAll(PDO::FETCH_COLUMN);
             $pdo->prepare('DELETE FROM produk WHERE id = ?')->execute([$id]);
             if (is_string($foto) && str_starts_with($foto, 'uploads/')) {
                 $file = dirname(__DIR__) . '/' . $foto;
                 if (is_file($file)) @unlink($file);
+            }
+            foreach ($galPathsDel as $gp) {
+                if (is_string($gp) && str_starts_with($gp, 'uploads/')) {
+                    $fileGal = dirname(__DIR__) . '/' . $gp;
+                    if (is_file($fileGal)) @unlink($fileGal);
+                }
             }
             set_flash('success', 'Produk dihapus', 'Produk telah dihapus dari katalog.');
         }
@@ -223,7 +340,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $daftarProduk = $pdo->query('SELECT * FROM produk ORDER BY kategori ASC, id DESC')->fetchAll();
-$varianMap = ambil_varian_produk_map($pdo, array_map(static fn(array $r): int => (int) $r['id'], $daftarProduk));
+$produkIdsSemua = array_map(static fn(array $r): int => (int) $r['id'], $daftarProduk);
+$varianMap = ambil_varian_produk_map($pdo, $produkIdsSemua);
+$galeriMap = ambil_galeri_produk_map($pdo, $produkIdsSemua);
+$jmlAktif = 0;
+$jmlSold = 0;
+$jmlArsip = 0;
+foreach ($daftarProduk as $rowP) {
+    if ((int) ($rowP['aktif'] ?? 1) === 0) {
+        $jmlArsip++;
+    } elseif ((int) ($rowP['is_sold'] ?? 0) === 1) {
+        $jmlSold++;
+    } else {
+        $jmlAktif++;
+    }
+}
 $flash = ambil_flash();
 $csrf = csrf_token();
 $halamanAktif = 'produk';
@@ -266,23 +397,44 @@ $halamanAktif = 'produk';
       </div>
     </div>
 
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+    <!-- Filter Status Katalog -->
+    <div class="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 w-full sm:w-fit">
+      <button type="button" onclick="pilihStatusProduk('semua', this)" class="tab-status-prod seg-btn active flex-1 sm:flex-none tabular">
+        Semua <span class="text-[11px] opacity-65">(<?= count($daftarProduk) ?>)</span>
+      </button>
+      <button type="button" onclick="pilihStatusProduk('aktif', this)" class="tab-status-prod seg-btn flex-1 sm:flex-none tabular">
+        Aktif <span class="text-[11px] opacity-65">(<?= $jmlAktif ?>)</span>
+      </button>
+      <button type="button" onclick="pilihStatusProduk('sold', this)" class="tab-status-prod seg-btn flex-1 sm:flex-none tabular">
+        Sold <span class="text-[11px] opacity-65">(<?= $jmlSold ?>)</span>
+      </button>
+      <button type="button" onclick="pilihStatusProduk('arsip', this)" class="tab-status-prod seg-btn flex-1 sm:flex-none tabular">
+        Arsip <span class="text-[11px] opacity-65">(<?= $jmlArsip ?>)</span>
+      </button>
+    </div>
+
+    <div id="gridProdukAdmin" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
       <?php foreach ($daftarProduk as $p): ?>
         <?php
           $foto = path_foto_aman($p['foto']);
           $isCustom = $p['kategori'] === 'custom';
+          $isAktif = (int) ($p['aktif'] ?? 1) === 1;
+          $isSold = (int) ($p['is_sold'] ?? 0) === 1;
+          $statusKartu = !$isAktif ? 'arsip' : ($isSold ? 'sold' : 'aktif');
           $varianProduk = $varianMap[(int) $p['id']] ?? [];
+          $galeriProduk = $galeriMap[(int) $p['id']] ?? [];
+          $totalFotoKartu = 1 + count($galeriProduk);
           $ringkasVarian = ringkas_varian_produk($varianProduk);
           $punyaVarian = $ringkasVarian['punya_varian'];
           $stokVal = $punyaVarian ? $ringkasVarian['stok_total'] : (int) ($p['stok'] ?? 0);
           $dimensiTeks = $punyaVarian ? $ringkasVarian['ringkasan_ukuran'] : format_dimensi_produk($p);
-          $hargaTampil = 'Harga sesuai desain';
+          $hargaTampil = 'Sesuai desain';
           if ($punyaVarian && $ringkasVarian['harga_min'] > 0) {
               $hargaTampil = $ringkasVarian['harga_max'] > $ringkasVarian['harga_min']
                   ? rupiah($ringkasVarian['harga_min']) . ' – ' . rupiah($ringkasVarian['harga_max'])
-                  : rupiah($ringkasVarian['harga_min']) . ' / ' . $p['satuan'];
+                  : rupiah($ringkasVarian['harga_min']);
           } elseif ((int) $p['harga'] > 0) {
-              $hargaTampil = rupiah($p['harga']) . ' / ' . $p['satuan'];
+              $hargaTampil = rupiah($p['harga']);
           }
           $payloadEdit = json_encode([
               'id'          => (int) $p['id'],
@@ -295,80 +447,128 @@ $halamanAktif = 'produk';
               'diameter_cm' => (string) ($p['diameter_cm'] ?? ''),
               'deskripsi'   => $p['deskripsi'],
               'foto'        => '../' . $foto,
-              'aktif'       => (int) $p['aktif'],
+              'galeri'      => array_map(static fn(array $g): array => ['id' => $g['id'], 'url' => '../' . $g['path']], $galeriProduk),
+              'aktif'       => $isAktif ? 1 : 0,
+              'is_sold'     => $isSold ? 1 : 0,
               'varian'      => $varianProduk,
           ], JSON_HEX_APOS | JSON_HEX_QUOT);
         ?>
-        <article class="card-prod ui-card ui-card-hover overflow-hidden flex flex-col"
-                 data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['kategori'] . ' ' . $dimensiTeks)) ?>">
-          <div class="photo-frame aspect-square relative">
-            <img src="../<?= e($foto) ?>" alt="<?= e($p['nama']) ?>" class="w-full h-full object-cover">
-            <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
-              <div class="flex gap-1">
-                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-white/95 text-slate-800 shadow-xs">
-                  <?= $isCustom ? 'Custom' : 'Tersedia' ?>
-                </span>
-                <?php if ((int) $p['aktif'] === 0): ?>
-                  <span class="badge px-1.5 py-0.5 text-[10px] bg-rose-600 text-white">Off</span>
-                <?php endif; ?>
-              </div>
+        <article class="card-prod ui-card ui-card-hover flex flex-col relative <?= !$isAktif ? 'opacity-75' : '' ?>"
+                 data-status="<?= e($statusKartu) ?>"
+                 data-cari="<?= e(mb_strtolower($p['nama'] . ' ' . $p['kategori'] . ' ' . $dimensiTeks . ' ' . $statusKartu)) ?>">
+          <div class="photo-frame is-loading aspect-square relative rounded-t-[15px]">
+            <img src="../<?= e($foto) ?>" alt="<?= e($p['nama']) ?>" loading="lazy" decoding="async"
+                 onload="this.parentElement?.classList.remove('is-loading')"
+                 onerror="this.parentElement?.classList.remove('is-loading')"
+                 class="w-full h-full object-cover <?= ($isSold || !$isAktif) ? 'grayscale-[45%]' : '' ?>">
 
-              <?php if ($isCustom): ?>
-                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-slate-900/85 text-white shadow-xs">Custom</span>
-              <?php elseif ($stokVal <= 0): ?>
-                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-rose-600 text-white shadow-xs">Habis</span>
+            <?php if (!$isAktif): ?>
+              <span class="badge absolute top-2 left-2 px-2 py-0.5 text-[10px] bg-slate-800/90 text-white">Arsip</span>
+            <?php elseif ($isCustom): ?>
+              <span class="badge absolute top-2 left-2 px-2 py-0.5 text-[10px] bg-slate-900/80 text-white">Custom</span>
+            <?php endif; ?>
+
+            <?php if ($isSold): ?>
+              <span class="badge absolute top-2 right-2 px-2 py-0.5 text-[10px] bg-slate-900 text-white tracking-wider">SOLD</span>
+            <?php elseif (!$isCustom): ?>
+              <?php if ($stokVal <= 0): ?>
+                <span class="badge absolute top-2 right-2 px-2 py-0.5 text-[10px] bg-rose-600 text-white">Habis</span>
               <?php elseif ($stokVal <= 5): ?>
-                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-amber-500 text-white shadow-xs tabular">Sisa <?= $stokVal ?></span>
+                <span class="badge absolute top-2 right-2 px-2 py-0.5 text-[10px] bg-amber-500 text-white tabular">Sisa <?= $stokVal ?></span>
               <?php else: ?>
-                <span class="badge px-2 py-0.5 text-[10px] sm:text-[11px] bg-emerald-600/95 text-white shadow-xs tabular">Stok <?= $stokVal ?></span>
+                <span class="badge absolute top-2 right-2 px-2 py-0.5 text-[10px] bg-white/95 text-slate-700 shadow-xs tabular">Stok <?= $stokVal ?></span>
               <?php endif; ?>
-            </div>
+            <?php endif; ?>
+
+            <?php if ($totalFotoKartu > 1): ?>
+              <span class="absolute bottom-2 right-2 z-[2] px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-semibold tabular">
+                <?= $totalFotoKartu ?> foto
+              </span>
+            <?php endif; ?>
           </div>
 
-          <div class="p-2.5 sm:p-4 flex flex-col flex-1 gap-1.5 sm:gap-2">
-            <h2 class="font-bold text-slate-900 text-xs sm:text-sm leading-snug line-clamp-2"><?= e($p['nama']) ?></h2>
+          <div class="p-3 sm:p-3.5 flex flex-col flex-1 gap-1">
+            <h2 class="font-bold text-slate-900 text-xs sm:text-[13.5px] leading-snug line-clamp-2"><?= e($p['nama']) ?></h2>
             <?php if ($dimensiTeks !== ''): ?>
-              <p class="text-[10px] sm:text-[11px] font-semibold text-slate-600 bg-slate-100 rounded-md px-2 py-0.5 truncate max-w-full tabular" title="<?= e($dimensiTeks) ?>">
-                <?= e($dimensiTeks) ?>
-              </p>
+              <p class="text-[11px] text-slate-500 truncate tabular" title="<?= e($dimensiTeks) ?>"><?= e($dimensiTeks) ?></p>
             <?php endif; ?>
-            <p class="hidden sm:block text-xs text-slate-500 line-clamp-2 flex-1"><?= e($p['deskripsi']) ?></p>
 
-            <div class="pt-2 sm:pt-3 mt-auto border-t border-slate-100 space-y-2">
-              <p class="tabular font-bold text-[#C2410C] text-xs sm:text-sm truncate">
-                <?= e($hargaTampil) ?>
-              </p>
+            <div class="pt-2.5 mt-auto flex items-center justify-between gap-2">
+              <p class="tabular font-bold text-[#B83D12] text-xs sm:text-sm truncate"><?= e($hargaTampil) ?></p>
+            </div>
 
-              <div class="flex flex-wrap items-center gap-1">
-                <?php if (!$isCustom && !$punyaVarian): ?>
-                  <button type="button"
-                          onclick='aturStokCepat(<?= (int) $p["id"] ?>, <?= $stokVal ?>, <?= json_encode($p["nama"], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
-                          class="btn btn-neutral btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
-                    Stok
-                  </button>
-                <?php elseif ($punyaVarian): ?>
-                  <button type="button"
-                          onclick='bukaModalProduk(<?= $payloadEdit ?>, true)'
-                          class="btn btn-neutral btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
-                    Ukuran
-                  </button>
-                <?php endif; ?>
-                <button type="button"
-                        onclick='bukaModalProduk(<?= $payloadEdit ?>)'
-                        class="btn btn-outline btn-sm px-2 py-1 text-[11px] sm:text-xs flex-1">
-                  Edit
+            <!-- 1 baris aksi bersih: Edit + Sold 1-klik + Menu ⋮ -->
+            <div class="pt-2 mt-1 border-t border-slate-100 flex items-center gap-1.5">
+              <button type="button"
+                      onclick='bukaModalProduk(<?= $payloadEdit ?>)'
+                      class="btn btn-outline btn-sm px-2.5 py-1.5 text-[11.5px] flex-1">
+                Edit
+              </button>
+
+              <form method="POST" action="produk.php" class="shrink-0">
+                <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+                <input type="hidden" name="aksi" value="toggle_sold">
+                <input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+                <button type="submit"
+                        title="<?= $isSold ? 'Buka status SOLD' : 'Tandai SOLD' ?>"
+                        class="btn btn-sm px-2.5 py-1.5 text-[11.5px] <?= $isSold ? 'bg-slate-900 text-white hover:bg-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200' ?>">
+                  <?= $isSold ? 'SOLD' : 'Sold' ?>
                 </button>
-                <form method="POST" action="produk.php" class="form-hapus-produk inline">
-                  <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
-                  <input type="hidden" name="aksi" value="hapus_produk">
-                  <input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
-                  <button type="submit" class="btn btn-sm px-2 py-1 text-[11px] sm:text-xs text-rose-600 hover:bg-rose-50">Hapus</button>
-                </form>
+              </form>
+
+              <div class="relative shrink-0">
+                <button type="button"
+                        onclick="toggleMenuProduk(event, <?= (int) $p['id'] ?>)"
+                        aria-label="Menu lainnya"
+                        class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-900 inline-flex items-center justify-center cursor-pointer transition">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>
+                </button>
+
+                <div id="menu-prod-<?= (int) $p['id'] ?>"
+                     class="menu-prod-pop hidden absolute right-0 bottom-full mb-1.5 z-30 w-40 rounded-xl bg-white border border-slate-200 shadow-lg py-1 text-xs">
+                  <?php if (!$isCustom && !$punyaVarian): ?>
+                    <button type="button"
+                            onclick='tutupSemuaMenuProduk(); aturStokCepat(<?= (int) $p["id"] ?>, <?= $stokVal ?>, <?= json_encode($p["nama"], JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
+                            class="w-full text-left px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      Atur Stok
+                    </button>
+                  <?php elseif ($punyaVarian): ?>
+                    <button type="button"
+                            onclick='tutupSemuaMenuProduk(); bukaModalProduk(<?= $payloadEdit ?>, true)'
+                            class="w-full text-left px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      Atur Ukuran
+                    </button>
+                  <?php endif; ?>
+
+                  <form method="POST" action="produk.php">
+                    <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+                    <input type="hidden" name="aksi" value="toggle_arsip">
+                    <input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+                    <button type="submit" class="w-full text-left px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      <?= !$isAktif ? 'Aktifkan' : 'Arsipkan' ?>
+                    </button>
+                  </form>
+
+                  <div class="my-1 border-t border-slate-100"></div>
+
+                  <form method="POST" action="produk.php" class="form-hapus-produk">
+                    <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+                    <input type="hidden" name="aksi" value="hapus_produk">
+                    <input type="hidden" name="id" value="<?= (int) $p['id'] ?>">
+                    <button type="submit" class="w-full text-left px-3 py-2 font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer">
+                      Hapus
+                    </button>
+                  </form>
+                </div>
               </div>
             </div>
           </div>
         </article>
       <?php endforeach; ?>
+    </div>
+
+    <div id="kosongProdukAdmin" class="hidden ui-card p-10 text-center text-sm text-slate-500">
+      Tidak ada produk.
     </div>
   </main>
 
@@ -437,10 +637,10 @@ $halamanAktif = 'produk';
             <div class="flex items-center justify-between gap-2">
               <div>
                 <p class="field-label">Pilihan Ukuran <span class="font-normal text-slate-400">(opsional)</span></p>
-                <p id="hintVarianMode" class="text-[11px] text-slate-500 mt-0.5">Tambahkan jika produk punya 2+ opsi diameter (mis. 8 &amp; 10 cm).</p>
+                <p id="hintVarianMode" class="text-[11px] text-slate-500 mt-0.5">Mis. Ø 8 &amp; 10 cm.</p>
               </div>
               <button type="button" onclick="tambahBarisVarianKlik()" class="btn btn-outline btn-sm px-2.5 py-1.5 text-xs shrink-0">
-                + Tambah Ukuran
+                + Ukuran
               </button>
             </div>
             <div id="daftarVarianModal" class="space-y-2.5"></div>
@@ -452,7 +652,7 @@ $halamanAktif = 'produk';
           </div>
 
           <div class="field-group">
-            <label for="p_foto" class="field-label">Foto Produk (JPG/PNG/WebP, maks 2 MB)</label>
+            <label for="p_foto" class="field-label">Foto Utama <span class="font-normal text-slate-400">(maks 2 MB)</span></label>
             <div class="flex items-center gap-3">
               <img id="p_preview" src="../assets/img/vas-klasik.jpg" alt="Preview"
                    class="w-16 h-16 rounded-xl object-cover bg-slate-100 border border-slate-200 shrink-0">
@@ -461,10 +661,34 @@ $halamanAktif = 'produk';
             </div>
           </div>
 
-          <label class="flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" id="p_aktif" name="aktif" value="1" checked>
-            <span>Tampilkan di katalog publik</span>
-          </label>
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <p class="field-label">Foto Tambahan</p>
+                <span id="hitungFotoGaleri" class="text-[11px] font-semibold text-slate-500 tabular">1 / 5</span>
+              </div>
+              <button type="button" id="btnTambahGaleri" onclick="document.getElementById('p_foto_galeri_picker').click()"
+                      class="btn btn-outline btn-sm px-2.5 py-1.5 text-xs shrink-0">
+                + Foto
+              </button>
+            </div>
+            <input type="file" id="p_foto_galeri_picker" accept="image/jpeg,image/png,image/webp" multiple
+                   onchange="tambahFotoGaleri(this)" class="hidden">
+            <input type="file" id="p_foto_galeri" name="foto_galeri[]" accept="image/jpeg,image/png,image/webp" multiple class="hidden">
+            <div id="wrapHapusGaleri" class="hidden"></div>
+            <div id="daftarGaleriModal" class="grid grid-cols-4 gap-2 empty:hidden"></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
+            <label class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" id="p_aktif" name="aktif" value="1" checked>
+              <span>Tampil di katalog</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" id="p_is_sold" name="is_sold" value="1">
+              <span>Tandai <strong>SOLD</strong></span>
+            </label>
+          </div>
         </div>
 
         <div class="form-actions flex items-center justify-end gap-2.5">
@@ -514,8 +738,8 @@ $halamanAktif = 'produk';
       const punya = items.length > 0;
       document.getElementById('bagianTunggal').classList.toggle('hidden', punya);
       document.getElementById('hintVarianMode').textContent = punya
-        ? 'Harga, stok, dan ukuran produk mengikuti daftar di bawah (tampil sebagai pilihan chip di katalog).'
-        : 'Tambahkan jika produk punya 2+ opsi diameter (mis. 8 & 10 cm).';
+        ? 'Harga & stok mengikuti opsi di bawah.'
+        : 'Mis. Ø 8 & 10 cm.';
 
       items.forEach((item, idx) => {
         const lbl = item.querySelector('.varian-no');
@@ -667,11 +891,48 @@ $halamanAktif = 'produk';
       input.value = digits ? Number(digits).toLocaleString('id-ID') : '';
     }
 
+    function tutupSemuaMenuProduk() {
+      document.querySelectorAll('.menu-prod-pop').forEach((m) => m.classList.add('hidden'));
+    }
+
+    function toggleMenuProduk(e, id) {
+      e.stopPropagation();
+      const target = document.getElementById('menu-prod-' + id);
+      if (!target) return;
+      const sedangTutup = target.classList.contains('hidden');
+      tutupSemuaMenuProduk();
+      if (sedangTutup) target.classList.remove('hidden');
+    }
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.menu-prod-pop')) tutupSemuaMenuProduk();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') tutupSemuaMenuProduk();
+    });
+
+    let statusProdukAktif = 'semua';
+
+    function pilihStatusProduk(status, btn) {
+      statusProdukAktif = status;
+      document.querySelectorAll('.tab-status-prod').forEach((b) => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      filterProduk();
+    }
+
     function filterProduk() {
       const q = (document.getElementById('cariProduk').value || '').trim().toLowerCase();
+      let tampil = 0;
       document.querySelectorAll('.card-prod').forEach((el) => {
-        el.classList.toggle('hidden', q !== '' && !el.dataset.cari.includes(q));
+        const cocokCari = q === '' || (el.dataset.cari || '').includes(q);
+        const cocokStatus = statusProdukAktif === 'semua' || el.dataset.status === statusProdukAktif;
+        const sembunyi = !(cocokCari && cocokStatus);
+        el.classList.toggle('hidden', sembunyi);
+        if (!sembunyi) tampil++;
       });
+      const boxKosong = document.getElementById('kosongProdukAdmin');
+      if (boxKosong) boxKosong.classList.toggle('hidden', tampil > 0);
     }
 
     async function previewFoto(input) {
@@ -705,6 +966,120 @@ $halamanAktif = 'produk';
       }
     }
 
+    const MAKS_GALERI_TAMBAHAN = 4;
+    let galeriTersimpan = [];
+    let galeriDihapusIds = [];
+    let galeriBaruFiles = [];
+
+    function sinkronInputGaleri() {
+      const inp = document.getElementById('p_foto_galeri');
+      if (inp && typeof DataTransfer !== 'undefined') {
+        const dt = new DataTransfer();
+        galeriBaruFiles.forEach((item) => dt.items.add(item.file));
+        inp.files = dt.files;
+      }
+      const wrapHapus = document.getElementById('wrapHapusGaleri');
+      if (wrapHapus) {
+        wrapHapus.innerHTML = '';
+        galeriDihapusIds.forEach((id) => {
+          const hid = document.createElement('input');
+          hid.type = 'hidden';
+          hid.name = 'hapus_foto_galeri[]';
+          hid.value = String(id);
+          wrapHapus.appendChild(hid);
+        });
+      }
+    }
+
+    function renderGaleriModal() {
+      const grid = document.getElementById('daftarGaleriModal');
+      const totalTambahan = galeriTersimpan.length + galeriBaruFiles.length;
+      const totalSemua = 1 + totalTambahan;
+      const lblHitung = document.getElementById('hitungFotoGaleri');
+      if (lblHitung) lblHitung.textContent = totalSemua + ' / 5';
+      const btnAdd = document.getElementById('btnTambahGaleri');
+      if (btnAdd) btnAdd.disabled = totalTambahan >= MAKS_GALERI_TAMBAHAN;
+
+      grid.innerHTML = '';
+
+      galeriTersimpan.forEach((g) => {
+        const box = document.createElement('div');
+        box.className = 'relative aspect-square rounded-xl overflow-hidden bg-white border border-slate-200';
+        const img = document.createElement('img');
+        img.src = g.url;
+        img.alt = 'Foto galeri';
+        img.className = 'w-full h-full object-cover';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('aria-label', 'Hapus foto');
+        btn.className = 'absolute top-1 right-1 w-6 h-6 rounded-full bg-black/65 hover:bg-rose-600 text-white text-xs font-bold flex items-center justify-center cursor-pointer transition';
+        btn.textContent = '×';
+        btn.addEventListener('click', () => {
+          galeriTersimpan = galeriTersimpan.filter((x) => x.id !== g.id);
+          if (!galeriDihapusIds.includes(g.id)) galeriDihapusIds.push(g.id);
+          renderGaleriModal();
+        });
+        box.appendChild(img);
+        box.appendChild(btn);
+        grid.appendChild(box);
+      });
+
+      galeriBaruFiles.forEach((item, idx) => {
+        const box = document.createElement('div');
+        box.className = 'relative aspect-square rounded-xl overflow-hidden bg-white border border-[#B83D12]/60';
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = 'Foto baru';
+        img.className = 'w-full h-full object-cover';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('aria-label', 'Batal tambah foto');
+        btn.className = 'absolute top-1 right-1 w-6 h-6 rounded-full bg-black/65 hover:bg-rose-600 text-white text-xs font-bold flex items-center justify-center cursor-pointer transition';
+        btn.textContent = '×';
+        btn.addEventListener('click', () => {
+          URL.revokeObjectURL(item.url);
+          galeriBaruFiles.splice(idx, 1);
+          renderGaleriModal();
+        });
+        box.appendChild(img);
+        box.appendChild(btn);
+        grid.appendChild(box);
+      });
+
+      sinkronInputGaleri();
+    }
+
+    async function tambahFotoGaleri(picker) {
+      const files = Array.from(picker.files || []);
+      picker.value = '';
+      if (!files.length) return;
+
+      const sisa = MAKS_GALERI_TAMBAHAN - (galeriTersimpan.length + galeriBaruFiles.length);
+      if (sisa <= 0) return;
+
+      const terlaluBesar = [];
+      for (const raw of files.slice(0, sisa)) {
+        try {
+          const buf = await raw.arrayBuffer();
+          if (buf.byteLength > 2 * 1024 * 1024) {
+            terlaluBesar.push(raw.name || 'foto');
+            continue;
+          }
+          const aman = new File([buf], raw.name || 'galeri.jpg', { type: raw.type || 'image/jpeg', lastModified: Date.now() });
+          galeriBaruFiles.push({ file: aman, url: URL.createObjectURL(aman) });
+        } catch (err) {
+          terlaluBesar.push(raw.name || 'foto');
+        }
+      }
+
+      if (files.length > sisa && typeof Swal !== 'undefined') {
+        Swal.fire({ toast: true, position: 'top-end', showConfirmButton: false, timer: 2600, icon: 'info', title: 'Maksimal 5 foto per produk' });
+      } else if (terlaluBesar.length > 0 && typeof Swal !== 'undefined') {
+        Swal.fire({ icon: 'error', title: 'Sebagian foto dilewati', text: 'Ukuran tiap foto maksimal 2 MB.', confirmButtonColor: '#B83D12' });
+      }
+      renderGaleriModal();
+    }
+
     function bukaModalProduk(p = null, fokusVarian = false) {
       const isEdit = Boolean(p);
       document.getElementById('judulModalProduk').textContent = isEdit ? 'Edit Produk' : 'Tambah Produk';
@@ -719,8 +1094,15 @@ $halamanAktif = 'produk';
       document.getElementById('p_diameter').value = isEdit ? (p.diameter_cm || '') : '';
       document.getElementById('p_deskripsi').value = isEdit ? p.deskripsi : '';
       document.getElementById('p_aktif').checked = !isEdit || p.aktif === 1;
+      document.getElementById('p_is_sold').checked = isEdit && Number(p.is_sold) === 1;
       document.getElementById('p_preview').src = isEdit ? p.foto : '../assets/img/vas-klasik.jpg';
       document.getElementById('p_foto').value = '';
+
+      galeriBaruFiles.forEach((item) => URL.revokeObjectURL(item.url));
+      galeriBaruFiles = [];
+      galeriDihapusIds = [];
+      galeriTersimpan = (isEdit && Array.isArray(p.galeri)) ? p.galeri.map((g) => ({ id: Number(g.id), url: String(g.url) })) : [];
+      renderGaleriModal();
 
       const daftar = document.getElementById('daftarVarianModal');
       daftar.innerHTML = '';
@@ -752,10 +1134,14 @@ $halamanAktif = 'produk';
         e.preventDefault();
         if (typeof Swal === 'undefined') { if (confirm('Hapus produk?')) form.submit(); return; }
         Swal.fire({
-          icon: 'warning', title: 'Hapus produk ini?', text: 'Produk akan hilang dari katalog publik.', showCancelButton: true,
-          confirmButtonText: 'Hapus Produk', cancelButtonText: 'Batal', confirmButtonColor: '#E11D48', cancelButtonColor: '#64748B'
+          icon: 'warning', title: 'Hapus permanen produk ini?', text: 'Data produk & fotonya akan dihapus permanen. Gunakan tombol "Arsipkan" atau "Tandai Sold" jika hanya ingin menyembunyikan sementara.', showCancelButton: true,
+          confirmButtonText: 'Hapus Permanen', cancelButtonText: 'Batal', confirmButtonColor: '#E11D48', cancelButtonColor: '#64748B'
         }).then((r) => { if (r.isConfirmed) form.submit(); });
       });
+    });
+
+    document.querySelectorAll('.photo-frame.is-loading img').forEach((img) => {
+      if (img.complete) img.closest('.photo-frame')?.classList.remove('is-loading');
     });
 
     <?php if ($flash): ?>

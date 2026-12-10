@@ -50,7 +50,7 @@ function pastikan_kolom_ulasan(PDO $pdo): void
     }
     $sudahCek = true;
 
-    $versiTarget = '2026-12-08-v4';
+    $versiTarget = '2026-12-10-v7';
     try {
         $stmtVer = $pdo->prepare("SELECT nilai FROM pengaturan WHERE kunci = 'schema_version' LIMIT 1");
         $stmtVer->execute();
@@ -89,7 +89,14 @@ function pastikan_kolom_ulasan(PDO $pdo): void
 
     $cek->execute([DB_NAME, 'pesanan', 'metode_bayar']);
     if ((int) $cek->fetchColumn() === 0) {
-        $pdo->exec("ALTER TABLE pesanan ADD COLUMN metode_bayar ENUM('qris', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa' AFTER foto_referensi, ADD COLUMN bukti_bayar VARCHAR(255) DEFAULT NULL AFTER metode_bayar");
+        $pdo->exec("ALTER TABLE pesanan ADD COLUMN metode_bayar ENUM('qris', 'transfer_bank', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa' AFTER foto_referensi, ADD COLUMN bukti_bayar VARCHAR(255) DEFAULT NULL AFTER metode_bayar");
+    } else {
+        $stmtColType = $pdo->prepare('SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1');
+        $stmtColType->execute([DB_NAME, 'pesanan', 'metode_bayar']);
+        $colType = (string) ($stmtColType->fetchColumn() ?: '');
+        if ($colType !== '' && !str_contains($colType, 'transfer_bank')) {
+            $pdo->exec("ALTER TABLE pesanan MODIFY COLUMN metode_bayar ENUM('qris', 'transfer_bank', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa'");
+        }
     }
 
     $cek->execute([DB_NAME, 'pesanan', 'estimasi_sampai']);
@@ -122,6 +129,11 @@ function pastikan_kolom_ulasan(PDO $pdo): void
         $pdo->exec('ALTER TABLE produk ADD COLUMN tinggi_cm VARCHAR(30) DEFAULT NULL AFTER stok, ADD COLUMN lebar_cm VARCHAR(30) DEFAULT NULL AFTER tinggi_cm, ADD COLUMN diameter_cm VARCHAR(30) DEFAULT NULL AFTER lebar_cm');
     }
 
+    $cek->execute([DB_NAME, 'produk', 'is_sold']);
+    if ((int) $cek->fetchColumn() === 0) {
+        $pdo->exec('ALTER TABLE produk ADD COLUMN is_sold TINYINT(1) NOT NULL DEFAULT 0 AFTER aktif');
+    }
+
     // Tabel varian ukuran produk (opsi diameter/tinggi dengan harga & stok masing-masing)
     $pdo->exec(
         'CREATE TABLE IF NOT EXISTS produk_varian (
@@ -143,6 +155,32 @@ function pastikan_kolom_ulasan(PDO $pdo): void
     if ((int) $cek->fetchColumn() === 0) {
         $pdo->exec('ALTER TABLE pesanan ADD COLUMN varian_id INT DEFAULT NULL AFTER produk_id, ADD INDEX idx_pesanan_varian (varian_id)');
     }
+
+    // Tabel galeri multi-foto produk (hingga 4 foto tambahan + 1 foto utama = maks. 5 foto per produk)
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS produk_foto (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            produk_id INT NOT NULL,
+            path VARCHAR(255) NOT NULL,
+            urutan SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+            dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_foto_produk (produk_id, urutan),
+            CONSTRAINT fk_foto_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
+
+    // Tabel kode pemulihan sekali pakai (di-hash bcrypt) untuk reset kata sandi admin
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS admin_recovery_code (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            admin_id INT NOT NULL,
+            code_hash VARCHAR(255) NOT NULL,
+            dipakai_pada TIMESTAMP NULL DEFAULT NULL,
+            dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_recovery_admin (admin_id, dipakai_pada),
+            CONSTRAINT fk_recovery_admin FOREIGN KEY (admin_id) REFERENCES admin(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
 
     // Lengkapi dimensi bawaan untuk 5 produk contoh lama yang kolom ukurannya masih kosong (NULL)
     $dimSeed = [
@@ -173,7 +211,10 @@ function pastikan_kolom_ulasan(PDO $pdo): void
         ('ongkir_zona_1', '10000'),
         ('ongkir_zona_2', '20000'),
         ('ongkir_zona_3', '35000'),
-        ('ongkir_maks_unit', '5')"
+        ('ongkir_maks_unit', '5'),
+        ('bank_nama', ''),
+        ('bank_rekening', ''),
+        ('bank_atas_nama', '')"
     );
     $pdo->prepare("INSERT INTO pengaturan (kunci, nilai) VALUES ('schema_version', ?) ON DUPLICATE KEY UPDATE nilai = VALUES(nilai)")
         ->execute([$versiTarget]);

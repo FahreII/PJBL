@@ -45,6 +45,67 @@ function url_aset(string $pathRelatif, string $prefix = ''): string
     return $prefix . $bersih;
 }
 
+/**
+ * Menghasilkan daftar kode pemulihan sekali pakai berentropi tinggi (format XXXX-XXXX-XXXX-XXXX)
+ * menggunakan alfabet tanpa karakter ambigu (tanpa 0, O, 1, I).
+ *
+ * @return string[]
+ */
+function buat_kode_pemulihan(int $jumlah = 3): array
+{
+    $alfabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $maksIdx = strlen($alfabet) - 1;
+    $jumlah = max(1, min(10, $jumlah));
+    $hasil = [];
+
+    for ($n = 0; $n < $jumlah; $n++) {
+        $raw = '';
+        for ($i = 0; $i < 16; $i++) {
+            $raw .= $alfabet[random_int(0, $maksIdx)];
+        }
+        $hasil[] = implode('-', str_split($raw, 4));
+    }
+
+    return $hasil;
+}
+
+/**
+ * Menormalkan input kode pemulihan sebelum di-hash atau diverifikasi (abaikan spasi/tanda hubung & huruf kecil).
+ */
+function normalisasi_kode_pemulihan(string $kode): string
+{
+    $bersih = preg_replace('/[^A-Za-z0-9]/', '', strtoupper(trim($kode))) ?? '';
+    return $bersih;
+}
+
+/**
+ * Memvalidasi kekuatan kata sandi baru admin. Mengembalikan null jika sah, atau pesan error.
+ */
+function validasi_sandi_kuat(string $sandi): ?string
+{
+    if (mb_strlen($sandi) < 8) {
+        return 'Kata sandi baru minimal 8 karakter.';
+    }
+    if (preg_match('/[A-Za-z]/', $sandi) !== 1 || preg_match('/[0-9]/', $sandi) !== 1) {
+        return 'Kata sandi baru wajib menggabungkan huruf dan angka.';
+    }
+    if (strtolower(trim($sandi)) === 'darno2026') {
+        return 'Jangan gunakan kata sandi bawaan (darno2026).';
+    }
+    return null;
+}
+
+/**
+ * Memvalidasi format nama pengguna admin (4-32 karakter huruf kecil, angka, titik, garis bawah, atau strip).
+ */
+function validasi_username_admin(string $username): ?string
+{
+    if (preg_match('/^[a-z0-9._-]{4,32}$/', $username) !== 1) {
+        return 'Nama pengguna harus 4–32 karakter (huruf kecil, angka, titik, _, atau - tanpa spasi).';
+    }
+    return null;
+}
+
 function mulai_sesi(): void
 {
     kirim_header_keamanan(false);
@@ -255,6 +316,43 @@ function ambil_tarif_ongkir(?PDO $pdo = null): array
 }
 
 /**
+ * Mengambil konfigurasi rekening transfer bank / m-Banking toko dari tabel pengaturan.
+ */
+function ambil_rekening_bank(?PDO $pdo = null): array
+{
+    $bank = '';
+    $rekening = '';
+    $atasNama = '';
+
+    if ($pdo instanceof PDO) {
+        try {
+            $rows = $pdo->query("SELECT kunci, nilai FROM pengaturan WHERE kunci IN ('bank_nama', 'bank_rekening', 'bank_atas_nama')")->fetchAll(PDO::FETCH_KEY_PAIR);
+            $bank = trim((string) ($rows['bank_nama'] ?? ''));
+            $rekening = trim((string) ($rows['bank_rekening'] ?? ''));
+            $atasNama = trim((string) ($rows['bank_atas_nama'] ?? ''));
+        } catch (Throwable $e) {
+            // Fallback aman bila tabel pengaturan belum tersedia
+        }
+    }
+
+    return [
+        'bank'      => $bank,
+        'rekening'  => $rekening,
+        'atas_nama' => $atasNama,
+        'aktif'     => ($bank !== '' && $rekening !== ''),
+    ];
+}
+
+function label_metode_bayar(string $metode): string
+{
+    return match ($metode) {
+        'qris'          => 'QRIS Resmi',
+        'transfer_bank' => 'Transfer Bank / m-Banking',
+        default         => 'Konfirmasi WA Dulu',
+    };
+}
+
+/**
  * Menghitung estimasi ongkir zona radius (khusus produk tersedia muatan kecil <= maks_unit).
  * Pesanan custom, jumlah banyak, atau jarak > 30 km selalu diarahkan ke konfirmasi WA.
  */
@@ -350,10 +448,16 @@ function buat_link_wa_pesanan(array $pesanan): string
     } else {
         $baris[] = 'Ongkir: Konfirmasi via WA';
     }
-    $metode = ($pesanan['metode_bayar'] ?? 'konfirmasi_wa') === 'qris' ? 'QRIS Resmi (RUMAH GERABAH DARNO PRODU)' : 'Bayar setelah Konfirmasi WA';
+    $metodeKode = (string) ($pesanan['metode_bayar'] ?? 'konfirmasi_wa');
+    $metode = match ($metodeKode) {
+        'qris'          => 'QRIS Resmi (RUMAH GERABAH DARNO PRODU)',
+        'transfer_bank' => 'Transfer Bank / m-Banking',
+        default         => 'Bayar setelah Konfirmasi WA',
+    };
     $baris[] = 'Metode Pembayaran: ' . $metode;
     if (!empty($pesanan['bukti_bayar'])) {
-        $baris[] = 'Bukti Transfer QRIS: Sudah diunggah di website (cek menu Pesanan di Panel Owner).';
+        $labelBukti = $metodeKode === 'transfer_bank' ? 'Bukti Transfer m-Banking' : 'Bukti Transfer QRIS';
+        $baris[] = $labelBukti . ': Sudah diunggah di website (cek menu Pesanan di Panel Owner).';
     }
     $baris[] = '';
     $baris[] = 'Mohon konfirmasi ketersediaan dan total ongkirnya. Terima kasih.';
@@ -461,6 +565,100 @@ function ambil_varian_produk_map(PDO $pdo, array $produkIds = []): array
         ];
     }
     return $map;
+}
+
+/**
+ * Mengambil peta galeri foto tambahan produk terurut berdasarkan produk_id (maks. 4 foto tambahan).
+ *
+ * @param int[] $produkIds
+ * @return array<int, array<int, array{id: int, path: string, urutan: int}>>
+ */
+function ambil_galeri_produk_map(PDO $pdo, array $produkIds = []): array
+{
+    try {
+        if (!empty($produkIds)) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $produkIds), static fn(int $x): bool => $x > 0)));
+            if (empty($ids)) {
+                return [];
+            }
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $pdo->prepare("SELECT id, produk_id, path, urutan FROM produk_foto WHERE produk_id IN ({$placeholders}) ORDER BY urutan ASC, id ASC");
+            $stmt->execute($ids);
+            $rows = $stmt->fetchAll();
+        } else {
+            $rows = $pdo->query('SELECT id, produk_id, path, urutan FROM produk_foto ORDER BY produk_id ASC, urutan ASC, id ASC')->fetchAll();
+        }
+    } catch (Throwable $e) {
+        return [];
+    }
+
+    $map = [];
+    foreach ($rows as $r) {
+        $pid = (int) $r['produk_id'];
+        $rawPath = trim((string) ($r['path'] ?? ''));
+        if ($rawPath === '' || str_contains($rawPath, '..')) {
+            continue;
+        }
+        $map[$pid][] = [
+            'id'     => (int) $r['id'],
+            'path'   => path_foto_aman($rawPath),
+            'urutan' => (int) ($r['urutan'] ?? 0),
+        ];
+    }
+    return $map;
+}
+
+/**
+ * Menggabungkan foto utama + foto galeri tambahan menjadi daftar URL bersih (maksimal 5 foto/produk).
+ *
+ * @param array<int, array{id?: int, path: string}> $galeriRows
+ * @return string[]
+ */
+function gabung_daftar_foto_produk(string $fotoUtama, array $galeriRows, int $maksTotal = 5): array
+{
+    $maksTotal = max(1, min(10, $maksTotal));
+    $hasil = [];
+    $utama = path_foto_aman($fotoUtama);
+    $hasil[] = $utama;
+
+    foreach ($galeriRows as $row) {
+        if (count($hasil) >= $maksTotal) {
+            break;
+        }
+        $p = path_foto_aman((string) ($row['path'] ?? ''));
+        if ($p !== '' && !in_array($p, $hasil, true)) {
+            $hasil[] = $p;
+        }
+    }
+    return $hasil;
+}
+
+/**
+ * Menormalkan struktur array $_FILES multi-upload menjadi daftar entri file tunggal yang kompatibel dengan simpan_foto_upload().
+ *
+ * @return array<int, array{name: string, type: string, tmp_name: string, error: int, size: int}>
+ */
+function normalisasi_multi_upload(array $files): array
+{
+    if (!isset($files['name']) || !is_array($files['name'])) {
+        return [];
+    }
+    $hasil = [];
+    $jumlah = count($files['name']);
+    for ($i = 0; $i < $jumlah; $i++) {
+        $err = (int) ($files['error'][$i] ?? UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        $hasil[] = [
+            'name'     => (string) ($files['name'][$i] ?? ''),
+            'type'     => (string) ($files['type'][$i] ?? ''),
+            'tmp_name' => (string) ($files['tmp_name'][$i] ?? ''),
+            'error'    => $err,
+            'size'     => (int) ($files['size'][$i] ?? 0),
+        ];
+    }
+    return $hasil;
 }
 
 /**
@@ -702,7 +900,30 @@ function validasi_input_kas(array $data): array
 }
 
 /**
- * Mengunggah foto produk atau referensi custom secara aman (validasi MIME asli & ukuran).
+ * Menghitung dimensi baru gambar agar sisi terpanjang tidak melebihi $maksSisi (mempertahankan rasio aspek).
+ *
+ * @return array{w: int, h: int, perlu: bool}
+ */
+function hitung_ukuran_resize(int $lebar, int $tinggi, int $maksSisi = 1000): array
+{
+    $lebar = max(1, $lebar);
+    $tinggi = max(1, $tinggi);
+    $maksSisi = max(100, $maksSisi);
+
+    if ($lebar <= $maksSisi && $tinggi <= $maksSisi) {
+        return ['w' => $lebar, 'h' => $tinggi, 'perlu' => false];
+    }
+
+    $skala = $maksSisi / max($lebar, $tinggi);
+    return [
+        'w'     => max(1, (int) round($lebar * $skala)),
+        'h'     => max(1, (int) round($tinggi * $skala)),
+        'perlu' => true,
+    ];
+}
+
+/**
+ * Mengunggah foto produk atau referensi custom secara aman (validasi MIME asli, auto-resize maks 1000 px, & bersihkan EXIF).
  * Mengembalikan ['ok' => bool, 'path' => ?string, 'error' => ?string]
  */
 function simpan_foto_upload(array $file, string $prefix = 'produk'): array
@@ -747,7 +968,7 @@ function simpan_foto_upload(array $file, string $prefix = 'produk'): array
     $namaFile = $safePrefix . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $allowed[$mime];
     $tujuan = UPLOAD_DIR . '/' . $namaFile;
 
-    // Re-encode via GD untuk membuang metadata EXIF/GPS sensitif & menetralisir payload polyglot
+    // Re-encode & perkecil via GD (maks 1000 px) agar katalog ringan diunduh sekaligus membuang metadata EXIF/GPS
     $berhasilSimpan = false;
     if (extension_loaded('gd')) {
         $img = match ($mime) {
@@ -757,14 +978,54 @@ function simpan_foto_upload(array $file, string $prefix = 'produk'): array
             default      => false,
         };
         if ($img !== false) {
+            // Perbaiki orientasi foto potret kamera HP sebelum metadata EXIF dibuang
+            if ($mime === 'image/jpeg' && function_exists('exif_read_data')) {
+                $exif = @exif_read_data($tmp);
+                $orient = is_array($exif) ? (int) ($exif['Orientation'] ?? 1) : 1;
+                $sudut = match ($orient) {
+                    3 => 180,
+                    6 => -90,
+                    8 => 90,
+                    default => 0,
+                };
+                if ($sudut !== 0) {
+                    $diputar = @imagerotate($img, $sudut, 0);
+                    if ($diputar !== false) {
+                        imagedestroy($img);
+                        $img = $diputar;
+                    }
+                }
+            }
+
+            $lebarAsli = imagesx($img);
+            $tinggiAsli = imagesy($img);
+            $target = hitung_ukuran_resize($lebarAsli, $tinggiAsli, 1000);
+            if ($target['perlu']) {
+                $kanvas = imagecreatetruecolor($target['w'], $target['h']);
+                if ($kanvas !== false) {
+                    if ($mime === 'image/png' || $mime === 'image/webp') {
+                        imagealphablending($kanvas, false);
+                        imagesavealpha($kanvas, true);
+                        $trans = imagecolorallocatealpha($kanvas, 0, 0, 0, 127);
+                        imagefilledrectangle($kanvas, 0, 0, $target['w'], $target['h'], $trans);
+                    }
+                    if (imagecopyresampled($kanvas, $img, 0, 0, 0, 0, $target['w'], $target['h'], $lebarAsli, $tinggiAsli)) {
+                        imagedestroy($img);
+                        $img = $kanvas;
+                    } else {
+                        imagedestroy($kanvas);
+                    }
+                }
+            }
+
             if ($mime === 'image/png' || $mime === 'image/webp') {
                 imagealphablending($img, false);
                 imagesavealpha($img, true);
             }
             $berhasilSimpan = match ($mime) {
-                'image/jpeg' => imagejpeg($img, $tujuan, 88),
+                'image/jpeg' => imagejpeg($img, $tujuan, 84),
                 'image/png'  => imagepng($img, $tujuan, 6),
-                'image/webp' => function_exists('imagewebp') ? imagewebp($img, $tujuan, 86) : false,
+                'image/webp' => function_exists('imagewebp') ? imagewebp($img, $tujuan, 82) : false,
                 default      => false,
             };
             imagedestroy($img);

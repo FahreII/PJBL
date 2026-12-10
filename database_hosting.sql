@@ -17,6 +17,17 @@ CREATE TABLE IF NOT EXISTS admin (
   dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 1b. Kode Pemulihan Sekali Pakai Admin (disimpan dalam bentuk hash bcrypt)
+CREATE TABLE IF NOT EXISTS admin_recovery_code (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  admin_id INT NOT NULL,
+  code_hash VARCHAR(255) NOT NULL,
+  dipakai_pada TIMESTAMP NULL DEFAULT NULL,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_recovery_admin (admin_id, dipakai_pada),
+  CONSTRAINT fk_recovery_admin FOREIGN KEY (admin_id) REFERENCES admin(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 2. Katalog Produk (Tersedia & Contoh Custom)
 CREATE TABLE IF NOT EXISTS produk (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -31,6 +42,7 @@ CREATE TABLE IF NOT EXISTS produk (
   deskripsi TEXT NOT NULL,
   foto VARCHAR(255) DEFAULT NULL,
   aktif TINYINT(1) NOT NULL DEFAULT 1,
+  is_sold TINYINT(1) NOT NULL DEFAULT 0,
   dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -47,6 +59,17 @@ CREATE TABLE IF NOT EXISTS produk_varian (
   dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_varian_produk (produk_id, urutan),
   CONSTRAINT fk_varian_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 2c. Galeri Foto Tambahan Produk (1 foto utama + maks. 4 foto tambahan = maks. 5 foto/produk)
+CREATE TABLE IF NOT EXISTS produk_foto (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  produk_id INT NOT NULL,
+  path VARCHAR(255) NOT NULL,
+  urutan SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  dibuat_pada TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_foto_produk (produk_id, urutan),
+  CONSTRAINT fk_foto_produk FOREIGN KEY (produk_id) REFERENCES produk(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 3. Pesanan Pelanggan (Khusus Wilayah D.I. Yogyakarta)
@@ -70,7 +93,7 @@ CREATE TABLE IF NOT EXISTS pesanan (
   ongkir_estimasi INT UNSIGNED DEFAULT NULL,
   catatan TEXT DEFAULT NULL,
   foto_referensi VARCHAR(255) DEFAULT NULL,
-  metode_bayar ENUM('qris', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa',
+  metode_bayar ENUM('qris', 'transfer_bank', 'konfirmasi_wa') NOT NULL DEFAULT 'konfirmasi_wa',
   bukti_bayar VARCHAR(255) DEFAULT NULL,
   estimasi_sampai VARCHAR(120) DEFAULT NULL,
   status ENUM('baru', 'diproses', 'dikirim', 'selesai', 'dibatalkan') NOT NULL DEFAULT 'baru',
@@ -125,7 +148,10 @@ INSERT IGNORE INTO pengaturan (kunci, nilai) VALUES
 ('ongkir_zona_2', '20000'),
 ('ongkir_zona_3', '35000'),
 ('ongkir_maks_unit', '5'),
-('schema_version', '2026-12-08-v4');
+('bank_nama', ''),
+('bank_rekening', ''),
+('bank_atas_nama', ''),
+('schema_version', '2026-12-10-v7');
 
 -- Akun login default -> username: admin | password: darno2026 (SEGERA GANTI setelah login)
 INSERT IGNORE INTO admin (username, password_hash, nama_lengkap) VALUES

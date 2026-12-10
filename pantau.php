@@ -9,6 +9,7 @@ kirim_header_keamanan(true);
 $pdo = db();
 pastikan_kolom_ulasan($pdo);
 $tarifOngkir = ambil_tarif_ongkir($pdo);
+$rekeningBank = ambil_rekening_bank($pdo);
 $qrisDownloadSrc = is_file(__DIR__ . '/assets/img/qris-darno-download.jpg')
     ? 'assets/img/qris-darno-download.jpg'
     : 'assets/img/qris-pak-darno.png';
@@ -26,6 +27,12 @@ if ($token !== '' && preg_match('/^[a-f0-9]{16,64}$/i', $token)) {
         $cekUlasan = $pdo->prepare('SELECT id FROM ulasan WHERE pesanan_id = ? LIMIT 1');
         $cekUlasan->execute([(int) $pesanan['id']]);
         $sudahDiulas = (bool) $cekUlasan->fetchColumn();
+
+        if ($pesanan['status'] === 'selesai' && !$sudahDiulas && empty($pesanan['review_token'])) {
+            $tokenUlasBaru = bin2hex(random_bytes(16));
+            $pdo->prepare('UPDATE pesanan SET review_token = ? WHERE id = ?')->execute([$tokenUlasBaru, (int) $pesanan['id']]);
+            $pesanan['review_token'] = $tokenUlasBaru;
+        }
     }
 }
 
@@ -201,9 +208,9 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
                 <p class="text-sm font-bold <?= ($selesaiTahap || $sedangAktif) ? 'text-slate-900' : 'text-slate-400' ?>">
                   <?= e($judul) ?>
                 </p>
-                <p class="text-xs <?= ($selesaiTahap || $sedangAktif) ? 'text-slate-500' : 'text-slate-400' ?> mt-0.5">
-                  <?= e($desc) ?>
-                </p>
+                <?php if ($sedangAktif): ?>
+                  <p class="text-xs text-slate-500 mt-0.5"><?= e($desc) ?></p>
+                <?php endif; ?>
               </div>
             </li>
           <?php endforeach; ?>
@@ -226,6 +233,10 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
             <span class="font-bold text-[#C2410C] tabular"><?= rupiah($pesanan['total_estimasi']) ?></span>
           </div>
         <?php endif; ?>
+        <div class="flex justify-between gap-3">
+          <span class="text-slate-500">Metode Pembayaran</span>
+          <span class="font-semibold text-slate-800 text-right"><?= e(label_metode_bayar((string) ($pesanan['metode_bayar'] ?? 'konfirmasi_wa'))) ?></span>
+        </div>
         <div class="flex justify-between gap-3">
           <span class="text-slate-500">Estimasi Ongkir</span>
           <span class="font-semibold text-slate-800 text-right tabular">
@@ -259,37 +270,63 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
       <!-- Pembayaran QRIS Resmi (tampil saat status baru / diproses) -->
       <?php if (in_array($pesanan['status'], ['baru', 'diproses'], true) && is_file(__DIR__ . '/assets/img/qris-pak-darno.png')): ?>
         <details class="rounded-2xl border border-stone-200 bg-white overflow-hidden">
-          <summary class="px-4 py-3 cursor-pointer flex items-center justify-between gap-2 text-xs font-bold text-slate-800 hover:bg-slate-50 select-none">
-            <span class="flex items-center gap-2">
-              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-              Pembayaran QRIS Resmi (RUMAH GERABAH DARNO PRODU)
-            </span>
-            <span class="text-[#C2410C] font-semibold">Lihat QRIS</span>
+          <summary class="px-4 py-3 cursor-pointer flex items-center justify-between gap-2 text-xs font-bold text-slate-800 hover:bg-stone-50 select-none">
+            <span>QRIS Resmi</span>
+            <span class="text-[#B83D12] font-semibold">Lihat</span>
           </summary>
-          <div class="p-4 border-t border-slate-100 text-center space-y-2.5 bg-slate-50/70">
-            <?php if ((int) $pesanan['total_estimasi'] === 0 || $pesanan['tipe_pesanan'] === 'custom'): ?>
-              <p class="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                Pesanan custom/ongkir: pastikan total pembayaran sudah dikonfirmasi Pak Darno via WhatsApp sebelum melakukan scan QRIS.
-              </p>
-            <?php else: ?>
-              <p class="text-[11px] text-slate-600">
-                Scan QRIS di bawah (terima GoPay, BCA, Mandiri, BNI, BRI, &amp; e-wallet lainnya), lalu kirim bukti pembayaran ke WhatsApp Pak Darno.
-              </p>
-            <?php endif; ?>
+          <div class="p-4 border-t border-slate-100 text-center space-y-2.5 bg-[#FAF9F6]">
             <a href="<?= e($qrisDownloadSrc) ?>" target="_blank" rel="noopener"
-               class="inline-block bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+               class="inline-block bg-white p-3.5 rounded-xl border border-stone-200 shadow-2xs">
               <img src="assets/img/qris-pak-darno.png" alt="QRIS <?= e(UMKM_NAMA) ?>"
-                   class="mx-auto w-52 h-52 object-contain">
+                   class="mx-auto w-48 h-48 object-contain">
             </a>
-            <div class="pt-0.5 flex flex-col items-center gap-1.5">
+            <div class="pt-0.5 flex flex-col items-center gap-1">
               <a href="<?= e($qrisDownloadSrc) ?>" download="QRIS-Rumah-Gerabah-Darno-Production.jpg"
                  class="btn btn-outline btn-sm">
-                <svg class="w-4 h-4 text-[#C2410C]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                <svg class="w-4 h-4 text-[#B83D12]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
                 </svg>
                 <span>Download QRIS</span>
               </a>
-              <p class="text-[11px] text-slate-400">NMID: ID1026653527048 &middot; Unduh QRIS resmi untuk scan dari galeri.</p>
+              <p class="text-[11px] text-slate-400">NMID: ID1026653527048</p>
+            </div>
+          </div>
+        </details>
+      <?php endif; ?>
+
+      <!-- Pembayaran Transfer Bank / m-Banking + Petunjuk -->
+      <?php if (in_array($pesanan['status'], ['baru', 'diproses'], true) && ($rekeningBank['aktif'] || ($pesanan['metode_bayar'] ?? '') === 'transfer_bank')): ?>
+        <details class="rounded-2xl border border-stone-200 bg-white overflow-hidden" <?= ($pesanan['metode_bayar'] ?? '') === 'transfer_bank' ? 'open' : '' ?>>
+          <summary class="px-4 py-3 cursor-pointer flex items-center justify-between gap-2 text-xs font-bold text-slate-800 hover:bg-stone-50 select-none">
+            <span>Transfer Bank / m-Banking<?= $rekeningBank['aktif'] ? ' · ' . e($rekeningBank['bank']) : '' ?></span>
+            <span class="text-[#B83D12] font-semibold">Lihat</span>
+          </summary>
+          <div class="p-4 border-t border-slate-100 space-y-3 bg-[#FAF9F6]">
+            <?php if ($rekeningBank['aktif']): ?>
+              <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-stone-200 px-3.5 py-2.5">
+                <div class="min-w-0">
+                  <p class="text-[10px] font-bold uppercase tracking-wider text-[#B83D12]"><?= e($rekeningBank['bank']) ?></p>
+                  <p class="font-mono text-base font-extrabold text-slate-900 tracking-wide select-all tabular"><?= e($rekeningBank['rekening']) ?></p>
+                  <p class="text-[11px] text-slate-600">a.n. <strong class="text-slate-900"><?= e($rekeningBank['atas_nama']) ?></strong></p>
+                </div>
+                <button type="button" id="btnSalinRekPantau" onclick="salinRekeningPantau()" class="btn btn-outline btn-sm shrink-0">
+                  Salin
+                </button>
+              </div>
+            <?php else: ?>
+              <p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Nomor rekening dikirim via WhatsApp Pak Darno.
+              </p>
+            <?php endif; ?>
+
+            <div class="bg-white rounded-xl border border-stone-200 p-3 space-y-1 text-left">
+              <p class="text-[11px] font-bold text-slate-900">Petunjuk Transfer m-Banking</p>
+              <ol class="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
+                <li>Buka m-Banking, pilih menu <strong>Transfer</strong>.</li>
+                <li>Masukkan rekening tujuan di atas &amp; cek nama penerima.</li>
+                <li>Transfer sesuai total pesanan &amp; simpan bukti.</li>
+                <li>Kirim bukti ke WhatsApp Pak Darno bila belum diunggah.</li>
+              </ol>
             </div>
           </div>
         </details>
@@ -320,17 +357,18 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
         </div>
       </div>
 
-      <!-- Tombol Aksi Bawah (Link ulasan pribadi dikirim langsung via WA pembeli agar link pantau aman dibagikan) -->
+      <!-- Tombol Aksi Bawah (Muncul saat pesanan selesai) -->
       <?php if ($pesanan['status'] === 'selesai'): ?>
         <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
           <?php if ($sudahDiulas): ?>
             <a href="index.php#ulasan" class="btn btn-outline flex-1">
               Lihat Ulasan Pembeli
             </a>
-          <?php else: ?>
-            <p class="text-[11px] text-slate-500 text-center w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
-              Tautan khusus pengisian ulasan dikirim langsung ke WhatsApp pemesan.
-            </p>
+          <?php elseif (!empty($pesanan['review_token'])): ?>
+            <a href="ulas.php?token=<?= e(urlencode((string) $pesanan['review_token'])) ?>" class="btn btn-brand flex-1">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span>Beri Ulasan</span>
+            </a>
           <?php endif; ?>
         </div>
       <?php endif; ?>
@@ -340,6 +378,25 @@ $waTampil = preg_replace('/^62(\d{3})(\d{4})(\d+)$/', '+62 $1-$2-$3', UMKM_WHATS
   </main>
 
   <script>
+    const REKENING_PANTAU = <?= json_encode(preg_replace('/[^0-9]/', '', $rekeningBank['rekening']) ?? '') ?>;
+
+    function salinRekeningPantau() {
+      if (!REKENING_PANTAU) return;
+      const btn = document.getElementById('btnSalinRekPantau');
+      const selesai = () => {
+        if (btn) {
+          const asli = btn.textContent;
+          btn.textContent = 'Tersalin ✓';
+          setTimeout(() => { btn.textContent = asli; }, 2000);
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(REKENING_PANTAU).then(selesai).catch(() => prompt('Salin nomor rekening:', REKENING_PANTAU));
+      } else {
+        prompt('Salin nomor rekening:', REKENING_PANTAU);
+      }
+    }
+
     function tampilToastShare() {
       const el = document.getElementById('toastShare');
       if (!el) return;

@@ -13,6 +13,7 @@ if (admin_sedang_login()) {
 }
 
 $error = '';
+$flash = ambil_flash();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     wajib_csrf();
@@ -27,11 +28,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($username === '' || $password === '') {
             $error = 'Masukkan nama pengguna dan kata sandi.';
         } else {
-            $stmt = db()->prepare('SELECT id, username, password_hash, nama_lengkap FROM admin WHERE username = ? LIMIT 1');
+            $pdo = db();
+            $stmt = $pdo->prepare('SELECT id, username, password_hash, nama_lengkap FROM admin WHERE username = ? LIMIT 1');
             $stmt->execute([$username]);
             $admin = $stmt->fetch();
 
             if ($admin && password_verify($password, $admin['password_hash'])) {
+                if (password_needs_rehash($admin['password_hash'], PASSWORD_DEFAULT)) {
+                    $pdo->prepare('UPDATE admin SET password_hash = ? WHERE id = ?')
+                        ->execute([password_hash($password, PASSWORD_DEFAULT), (int) $admin['id']]);
+                }
                 reset_rate_limit('admin_login');
                 session_regenerate_id(true);
                 $_SESSION['admin_id'] = (int) $admin['id'];
@@ -151,6 +157,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           <p class="text-xs text-slate-500 mt-1">Gunakan akun pengelola <?= e(UMKM_NAMA) ?>.</p>
         </div>
 
+        <?php if ($flash): ?>
+          <div class="mb-5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs space-y-0.5">
+            <p class="font-bold"><?= e($flash['judul']) ?></p>
+            <p><?= e($flash['pesan']) ?></p>
+          </div>
+        <?php endif; ?>
+
         <?php if ($error !== ''): ?>
           <div class="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
             <?= e($error) ?>
@@ -169,7 +182,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
 
             <div class="field-group">
-              <label for="password" class="field-label">Kata Sandi</label>
+              <div class="flex items-center justify-between gap-2">
+                <label for="password" class="field-label">Kata Sandi</label>
+                <a href="lupa-sandi.php" class="text-[11px] font-semibold text-[#8C3315] hover:underline">Lupa kata sandi?</a>
+              </div>
               <div class="relative">
                 <input type="password" id="password" name="password" autocomplete="current-password" required
                        placeholder="Kata sandi" class="ui-input ui-input-pw">

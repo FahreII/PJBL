@@ -266,6 +266,8 @@ unset($itemOrder);
                 <?php endif; ?>
                 <?php if (($o['metode_bayar'] ?? '') === 'qris'): ?>
                   <span class="badge bg-sky-50 text-sky-700">QRIS</span>
+                <?php elseif (($o['metode_bayar'] ?? '') === 'transfer_bank'): ?>
+                  <span class="badge bg-orange-50 text-[#B83D12]">m-Banking</span>
                 <?php else: ?>
                   <span class="badge bg-slate-100 text-slate-600">Konfirmasi WA</span>
                 <?php endif; ?>
@@ -285,6 +287,10 @@ unset($itemOrder);
                     Link Pantau
                   </a>
                 <?php endif; ?>
+
+                <a href="nota.php?id=<?= (int) $o['id'] ?>" target="_blank" class="btn btn-outline btn-sm">
+                  Nota
+                </a>
 
                 <?php if ((int) $o['sudah_dicatat_kas'] === 0 && $o['status'] !== 'dibatalkan'): ?>
                   <button type="button"
@@ -365,13 +371,18 @@ unset($itemOrder);
                   <?php endif; ?>
 
                   <?php if (!empty($o['bukti_bayar']) && str_starts_with((string) $o['bukti_bayar'], 'uploads/')): ?>
-                    <?php $srcBukti = '../' . path_foto_aman($o['bukti_bayar']); ?>
+                    <?php
+                      $srcBukti = '../' . path_foto_aman($o['bukti_bayar']);
+                      $isMb = ($o['metode_bayar'] ?? '') === 'transfer_bank';
+                      $judulBukti = $isMb ? 'Bukti Transfer m-Banking' : 'Bukti Bayar QRIS';
+                      $labelBukti = $isMb ? 'Bukti m-Banking' : 'Bukti QRIS';
+                    ?>
                     <button type="button"
-                            onclick='lihatFotoCustom(<?= json_encode($srcBukti, JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= json_encode($o['kode_pesanan'] . " — Bukti Bayar QRIS", JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
+                            onclick='lihatFotoCustom(<?= json_encode($srcBukti, JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= json_encode($o['kode_pesanan'] . " — " . $judulBukti, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)'
                             class="group flex items-center gap-2 text-left cursor-pointer">
-                      <img src="<?= e($srcBukti) ?>" alt="Bukti transfer QRIS"
+                      <img src="<?= e($srcBukti) ?>" alt="<?= e($judulBukti) ?>"
                            class="w-11 h-11 rounded-lg object-cover border border-emerald-300 group-hover:opacity-90">
-                      <span class="text-xs font-semibold text-emerald-700 group-hover:underline">Bukti QRIS</span>
+                      <span class="text-xs font-semibold text-emerald-700 group-hover:underline"><?= e($labelBukti) ?></span>
                     </button>
                   <?php endif; ?>
                 </div>

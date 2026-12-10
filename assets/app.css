@@ -172,10 +172,12 @@
     background: #1C0D06;
   }
 
-  /* Hero Storefront — Editorial Craft */
+  /* Hero Storefront — Editorial Craft (proporsional di mobile, penuh 1 layar di desktop) */
   .hero-editorial {
     position: relative;
     overflow: hidden;
+    display: flex;
+    align-items: center;
     background: linear-gradient(135deg, #171210 0%, #3A190E 58%, #1B1411 100%);
     color: #FAFAF9;
   }
@@ -186,8 +188,19 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    opacity: 0.44;
-    transform: scale(1.02);
+    object-position: 68% 50%;
+    opacity: 0.46;
+  }
+
+  @media (min-width: 768px) {
+    .hero-editorial {
+      min-height: clamp(580px, calc(100svh - 72px), 900px);
+    }
+
+    .hero-bg-img {
+      object-position: 65% 50%;
+      transform: scale(1.02);
+    }
   }
 
   .hero-scrim {
@@ -282,13 +295,54 @@
     border-color: #CBD5E1;
   }
 
-  .photo-frame {
+  /* Photo Frame + Warm Skeleton Shimmer Loader */
+  .photo-frame,
+  .img-shimmer {
+    position: relative;
     background: #EFECE6;
     overflow: hidden;
   }
 
-  .photo-frame img {
-    transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  .photo-frame::before,
+  .img-shimmer::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      105deg,
+      #EFECE6 22%,
+      #FAF8F4 48%,
+      #EFECE6 74%
+    );
+    background-size: 220% 100%;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+
+  .photo-frame.is-loading::before,
+  .img-shimmer.is-loading::before {
+    opacity: 1;
+    animation: shimmerSweep 1.35s ease-in-out infinite;
+  }
+
+  .photo-frame img,
+  .img-shimmer img {
+    position: relative;
+    z-index: 1;
+    transition: opacity 0.3s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .photo-frame.is-loading img,
+  .img-shimmer.is-loading img {
+    opacity: 0;
+  }
+
+  .photo-frame > .badge,
+  .photo-frame > div,
+  .img-shimmer > div {
+    z-index: 2;
   }
 
   .ui-card-hover:hover .photo-frame img,
@@ -772,6 +826,13 @@
       border-radius: 18px;
       max-height: 94dvh;
     }
+
+    /* Cegah auto-zoom in browser HP (terutama iOS Safari) saat mengetik di input */
+    .ui-input,
+    .ui-input-sm,
+    .qty-stepper input {
+      font-size: 16px;
+    }
   }
 }
 
@@ -783,6 +844,22 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-frame.is-loading::before,
+  .img-shimmer.is-loading::before {
+    animation: none;
   }
 }
 
