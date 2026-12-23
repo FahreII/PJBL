@@ -117,64 +117,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
   <style>
     .login-shell {
-      background: radial-gradient(circle at 18% 20%, rgba(194, 65, 12, 0.08), transparent 45%), #F4F1EC;
+      background: #F7F5F0;
     }
     .login-brand-panel {
-      background: linear-gradient(155deg, #6E2410 0%, #421709 55%, #230B04 100%);
+      background: linear-gradient(145deg, #171210 0%, #3A190E 58%, #261209 100%);
     }
     .login-logo-white {
       filter: brightness(0) invert(1);
-    }
-    .btn-login {
-      background: #6B2113;
-      color: #FFFFFF;
-      box-shadow: 0 3px 12px rgba(107, 33, 19, 0.28);
-    }
-    .btn-login:hover {
-      background: #52170C;
     }
   </style>
 </head>
 <body class="login-shell min-h-screen flex items-center justify-center p-4 sm:p-6">
 
-  <main class="w-full max-w-[840px] rounded-3xl overflow-hidden bg-[#FAF9F7] border border-stone-200/90 shadow-xl grid md:grid-cols-12">
+  <main class="w-full max-w-[820px] rounded-2xl overflow-hidden bg-white border border-[#E7E2D8] shadow-[0_16px_48px_rgba(28,25,23,0.08)] grid md:grid-cols-12">
 
-<<<<<<< HEAD
     <section class="login-brand-panel md:col-span-5 relative overflow-hidden px-5 py-5 sm:p-7 md:p-9 text-white flex flex-col justify-between gap-4 md:gap-6">
       <img src="<?= e(url_aset('assets/img/hero-workshop.jpg')) ?>" alt="" aria-hidden="true"
-=======
-    <section class="login-brand-panel md:col-span-5 relative overflow-hidden p-6 sm:p-8 md:p-9 text-white flex flex-col justify-between gap-6">
-      <img src="assets/img/hero-workshop.jpg" alt="" aria-hidden="true"
->>>>>>> parent of 6e1b411 (update)
            class="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-25">
-      <div class="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#6E2410]/88 via-[#421709]/92 to-[#1F0A04]/96"></div>
+      <div class="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#171210]/84 via-[#3A190E]/88 to-[#1B1411]/95"></div>
 
       <div class="relative flex items-center gap-2.5">
         <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>" class="login-logo-white h-8 w-auto object-contain shrink-0">
-        <span class="font-bold text-sm tracking-tight text-white/95 leading-tight"><?= e(UMKM_NAMA) ?></span>
+        <div class="min-w-0">
+          <p class="font-bold text-sm tracking-tight text-white leading-tight truncate"><?= e(UMKM_NAMA) ?></p>
+          <p class="text-[11px] text-[#E8D5BE]/80 md:hidden">Pemulihan Akun Owner</p>
+        </div>
       </div>
 
-      <div class="relative space-y-2.5">
-        <h1 class="font-display text-2xl md:text-[30px] font-semibold tracking-tight leading-[1.15]">
+      <div class="relative hidden md:block space-y-2.5">
+        <p class="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#E8D5BE]">Keamanan Akun</p>
+        <h1 class="font-display text-[30px] font-semibold tracking-tight leading-[1.15]">
           Pemulihan Akun Owner
         </h1>
-        <p class="text-xs md:text-[13px] text-amber-100/80 leading-relaxed max-w-[250px]">
+        <p class="text-[13px] text-stone-200/80 leading-relaxed max-w-[250px]">
           Gunakan salah satu kode pemulihan darurat sekali pakai yang telah dicatat dari menu Pengaturan.
         </p>
       </div>
 
       <div class="relative hidden md:block">
-        <a href="login.php" class="inline-flex items-center gap-1.5 text-xs font-medium text-amber-100/75 hover:text-white transition">
+        <a href="login.php" class="inline-flex items-center gap-1.5 text-xs font-medium text-[#E8D5BE]/85 hover:text-white transition">
           &larr; Kembali ke Halaman Masuk
         </a>
       </div>
     </section>
 
-    <section class="md:col-span-7 p-6 sm:p-9 md:p-11 flex flex-col justify-center bg-[#FAF9F7]">
+    <section class="md:col-span-7 p-6 sm:p-8 md:p-10 flex flex-col justify-center bg-white">
       <div class="w-full max-w-sm mx-auto">
         <div class="mb-5">
-          <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">Reset Kata Sandi</h2>
-          <p class="text-xs text-slate-500 mt-1">Kode yang sudah dipakai otomatis hangus demi keamanan.</p>
+          <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight text-[#1C1917]">Reset Kata Sandi</h2>
+          <p class="text-xs text-[#78716C] mt-1">Masukkan salah satu kode pemulihan. Kode yang sudah dipakai otomatis hangus.</p>
         </div>
 
         <?php if ($error !== ''): ?>
@@ -213,19 +204,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      placeholder="Ketik ulang kata sandi baru" class="ui-input">
             </div>
 
-            <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer w-fit">
-              <input type="checkbox" onchange="toggleSandiReset(this.checked)">
+            <label class="inline-flex items-center gap-2 text-xs font-medium text-[#44403C] cursor-pointer w-fit py-0.5">
+              <input type="checkbox" onchange="toggleSandiReset(this.checked)" class="accent-[#B83D12]">
               <span>Tampilkan kata sandi baru</span>
             </label>
           </div>
 
-          <div class="form-actions">
-            <button type="submit" class="btn btn-login w-full">Simpan Kata Sandi Baru</button>
+          <div class="mt-5">
+            <button type="submit" class="btn btn-brand w-full min-h-[46px] text-sm">Simpan Kata Sandi Baru</button>
           </div>
         </form>
 
-        <div class="mt-5 text-center">
-          <a href="login.php" class="text-xs font-semibold text-slate-500 hover:text-[#6B2113]">&larr; Kembali ke Halaman Masuk</a>
+        <div class="mt-6 pt-5 border-t border-[#EFECE6] text-center">
+          <a href="login.php" class="link-utility text-xs py-1">&larr; Kembali ke Halaman Masuk</a>
         </div>
       </div>
     </section>

@@ -63,13 +63,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <link rel="stylesheet" href="<?= e(url_aset('assets/app.css')) ?>">
 </head>
-<body class="admin-body min-h-screen flex items-center justify-center p-3.5 sm:p-5">
-  <div class="w-full max-w-md ui-card p-5 sm:p-8 space-y-5">
+<body class="min-h-screen flex items-center justify-center p-3.5 sm:p-5 bg-[#F7F5F0] text-[#1C1917]">
+  <div class="w-full max-w-md craft-card p-5 sm:p-8 space-y-5">
     <div class="flex items-center gap-3">
       <img src="assets/img/logo-pak-darno-dark.png" alt="Logo <?= e(UMKM_NAMA) ?>" class="h-11 w-auto object-contain">
       <div>
-        <p class="font-bold text-slate-900 text-base leading-tight"><?= e(UMKM_NAMA) ?></p>
-        <p class="text-xs text-slate-500">Ulasan Pembeli Terverifikasi</p>
+        <p class="font-bold text-[#1C1917] text-base leading-tight"><?= e(UMKM_NAMA) ?></p>
+        <p class="text-xs text-[#78716C]">Ulasan Pembeli Terverifikasi</p>
       </div>
     </div>
 
@@ -86,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
       <a href="index.php#ulasan" class="btn btn-brand w-full">Lihat di Halaman Ulasan</a>
 
     <?php elseif ($sudahDiulas): ?>
-      <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
+      <div class="p-4 rounded-xl bg-[#FAF9F6] border border-[#E7E2D8] text-sm text-[#44403C]">
         Ulasan untuk pesanan <strong><?= e($pesanan['kode_pesanan']) ?></strong> sudah pernah dikirim. Terima kasih!
       </div>
       <a href="index.php#ulasan" class="btn btn-outline w-full">Lihat Ulasan</a>
@@ -103,9 +103,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
       <a href="index.php" class="btn btn-outline w-full">Kembali ke Katalog</a>
 
     <?php else: ?>
-      <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-0.5">
-        <p class="font-bold text-slate-900"><?= e($pesanan['nama_produk']) ?> &times; <?= (int) $pesanan['jumlah'] ?></p>
-        <p class="text-slate-500">Pembeli: <?= e($pesanan['nama_pelanggan']) ?> &middot; <?= e($pesanan['kode_pesanan']) ?></p>
+      <div class="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E7E2D8] text-xs space-y-0.5">
+        <p class="font-bold text-[#1C1917]"><?= e($pesanan['nama_produk']) ?> &times; <?= (int) $pesanan['jumlah'] ?></p>
+        <p class="text-[#78716C]">Pembeli: <?= e($pesanan['nama_pelanggan']) ?> &middot; <?= e($pesanan['kode_pesanan']) ?></p>
       </div>
 
       <?php if ($error !== ''): ?>
@@ -124,7 +124,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pesanan && $pesanan['status'] === 
               <?php for ($b = 1; $b <= 5; $b++): ?>
                 <button type="button" data-star="<?= $b ?>" onclick="pilihBintang(<?= $b ?>)" class="star-btn lit" aria-label="<?= $b ?> bintang">&#9733;</button>
               <?php endfor; ?>
-              <span id="labelBintang" class="ml-2 text-xs font-semibold text-slate-600">Sangat Puas (5/5)</span>
+              <span id="labelBintang" class="ml-2 text-xs font-semibold text-[#44403C]">Sangat Puas (5/5)</span>
             </div>
           </div>
 
