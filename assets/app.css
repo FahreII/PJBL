@@ -174,12 +174,13 @@
     background: #1C0D06;
   }
 
-  /* Hero Storefront — Editorial Craft (proporsional di mobile, penuh 1 layar di desktop) */
+  /* Hero Storefront — Full Viewport di Mobile & Desktop */
   .hero-editorial {
     position: relative;
     overflow: hidden;
     display: flex;
     align-items: center;
+    min-height: calc(100svh - 64px);
     background: linear-gradient(135deg, #171210 0%, #3A190E 58%, #1B1411 100%);
     color: #FAFAF9;
   }
@@ -190,17 +191,20 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    object-position: 68% 50%;
-    opacity: 0.46;
+    object-position: 54% 46%;
+    opacity: 0.44;
+  }
+
+  @media (min-width: 640px) {
+    .hero-editorial {
+      min-height: calc(100svh - 72px);
+    }
   }
 
   @media (min-width: 768px) {
-    .hero-editorial {
-      min-height: clamp(580px, calc(100svh - 72px), 900px);
-    }
-
     .hero-bg-img {
-      object-position: 65% 50%;
+      object-position: 60% 46%;
+      opacity: 0.5;
       transform: scale(1.02);
     }
   }
@@ -208,12 +212,21 @@
   .hero-scrim {
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-      100deg,
-      rgba(20, 14, 11, 0.92) 0%,
-      rgba(28, 18, 14, 0.74) 50%,
-      rgba(20, 14, 11, 0.34) 100%
-    );
+    z-index: 1;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(18, 11, 8, 0.46) 0%,
+        rgba(18, 11, 8, 0.04) 24%,
+        rgba(18, 11, 8, 0.06) 66%,
+        rgba(18, 11, 8, 0.36) 100%
+      ),
+      linear-gradient(
+        100deg,
+        rgba(18, 11, 8, 0.91) 0%,
+        rgba(28, 16, 11, 0.72) 48%,
+        rgba(18, 11, 8, 0.3) 100%
+      );
   }
 
   .glass-pill {
@@ -241,7 +254,7 @@
     flex-shrink: 0;
   }
 
-  /* Section Tentang Kami: latar gradien kanan ke kiri + foto menyatu gradien */
+  /* Section Tentang Kami: latar gradien kanan ke kiri + foto menyatu gradien ke sisi teks */
   .about-section {
     background: linear-gradient(to left, #EBDED0 0%, #F4EDE4 38%, #FAF8F4 76%, #FFFFFF 100%);
   }
@@ -257,14 +270,15 @@
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(to left, rgba(45, 22, 11, 0.14) 0%, transparent 45%);
+    z-index: 1;
+    background: linear-gradient(to left, rgba(45, 22, 11, 0.12) 0%, transparent 45%);
     pointer-events: none;
   }
 
   @media (min-width: 768px) {
     .about-photo-stage {
-      -webkit-mask-image: linear-gradient(to left, #000 50%, rgba(0, 0, 0, 0.82) 72%, transparent 100%);
-      mask-image: linear-gradient(to left, #000 50%, rgba(0, 0, 0, 0.82) 72%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to left, #000 54%, rgba(0, 0, 0, 0.82) 74%, transparent 100%);
+      mask-image: linear-gradient(to left, #000 54%, rgba(0, 0, 0, 0.82) 74%, transparent 100%);
     }
   }
 

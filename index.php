@@ -305,8 +305,11 @@ $rataRating = $jumlahUlasan > 0
     : '5.0';
 
 $heroBgAda = is_file(__DIR__ . '/assets/img/hero-workshop.jpg');
+$fotoTentangAda = is_file(__DIR__ . '/assets/img/tentang-gerabah.jpg');
 $fotoPakDarnoAda = is_file(__DIR__ . '/assets/img/pak-darno.jpg');
-$fotoProfilSrc = $fotoPakDarnoAda ? 'assets/img/pak-darno.jpg' : 'assets/img/hero-workshop.jpg';
+$fotoProfilSrc = $fotoTentangAda
+    ? 'assets/img/tentang-gerabah.jpg'
+    : ($fotoPakDarnoAda ? 'assets/img/pak-darno.jpg' : 'assets/img/hero-workshop.jpg');
 $qrisAda = is_file(__DIR__ . '/assets/img/qris-pak-darno.png');
 $qrisDownloadSrc = is_file(__DIR__ . '/assets/img/qris-darno-download.jpg')
     ? 'assets/img/qris-darno-download.jpg'
@@ -400,14 +403,14 @@ $csrf = csrf_token();
     </div>
   </header>
 
-  <!-- Hero Editorial -->
-  <section id="beranda" class="hero-editorial min-h-[400px] sm:min-h-[520px]">
+  <!-- Hero Editorial (Full 1 Layar Penuh + Foto Asli Bengkel) -->
+  <section id="beranda" class="hero-editorial">
     <?php if ($heroBgAda): ?>
-      <img src="assets/img/hero-workshop.jpg" alt="<?= e(UMKM_NAMA) ?>" fetchpriority="high" decoding="async" class="hero-bg-img">
+      <img src="<?= e(url_aset('assets/img/hero-workshop.jpg')) ?>" alt="<?= e(UMKM_NAMA) ?>" fetchpriority="high" decoding="async" class="hero-bg-img">
     <?php endif; ?>
     <div class="hero-scrim"></div>
 
-    <div class="relative w-full max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-24">
+    <div class="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
       <div class="max-w-xl space-y-5 sm:space-y-6">
         <p class="inline-flex items-center gap-2.5 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.18em] text-[#E8D5BE]">
           <span class="w-6 h-px bg-[#E8D5BE]/70 shrink-0" aria-hidden="true"></span>
@@ -430,15 +433,15 @@ $csrf = csrf_token();
     </div>
   </section>
 
-  <!-- Section 2: Tentang Kami (Editorial + Foto Menyatu Gradien pada Tablet & Desktop) -->
+  <!-- Section 2: Tentang Kami (Editorial + Foto Gerabah Asli Menyatu Gradien Kanan-Kiri) -->
   <section id="profil" class="about-section relative scroll-mt-20 border-b border-[#E7E2D8] overflow-hidden">
     <!-- Foto sisi kanan menyatu gradien ke kiri (tersembunyi di mobile < md) -->
-    <div class="about-photo-stage hidden md:block md:absolute md:inset-y-0 md:right-0 md:w-[50%]">
-      <img src="<?= e($fotoProfilSrc) ?>"
-           alt="<?= e(UMKM_NAMA) ?>"
+    <div class="about-photo-stage hidden md:block md:absolute md:inset-y-0 md:right-0 md:w-[52%]">
+      <img src="<?= e(url_aset($fotoProfilSrc)) ?>"
+           alt="Koleksi gerabah asli <?= e(UMKM_NAMA) ?>"
            loading="lazy"
            class="w-full h-full object-cover"
-           <?= $fotoPakDarnoAda ? '' : 'style="object-position: 68% 52%"' ?>>
+           style="object-position: <?= $fotoTentangAda ? '44% 58%' : ($fotoPakDarnoAda ? '50% 45%' : '68% 52%') ?>">
     </div>
 
     <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-20 lg:py-24">

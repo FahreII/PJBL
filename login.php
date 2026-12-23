@@ -86,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     <!-- Panel Kiri (Desktop) -> Header Ringkas & Bersih (Mobile) -->
     <section class="login-brand-panel md:col-span-5 relative overflow-hidden px-5 py-5 sm:p-7 md:p-9 text-white flex flex-col justify-between gap-4 md:gap-6 md:min-h-[460px]">
-      <img src="assets/img/hero-workshop.jpg" alt="" aria-hidden="true"
+      <img src="<?= e(url_aset('assets/img/hero-workshop.jpg')) ?>" alt="" aria-hidden="true"
            class="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-28">
       <div class="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#171210]/82 via-[#3A190E]/86 to-[#1B1411]/94"></div>
 
